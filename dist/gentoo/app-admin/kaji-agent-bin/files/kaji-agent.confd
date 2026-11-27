@@ -15,6 +15,8 @@ KAJI_TOKEN=""
 # Vulnerability scan of this host's packages with Trivy (not on Gentoo, which has the GLSA advisories). Nothing has to be installed: the agent fetches Trivy.
 # Each of these, left unset or blank, means the public one. 0 switches the scan off.
 #KAJI_HOST_SCAN="1"
+# Audit of this host's packages with the pap that the console gives (plans that include it: Teams, Enterprise). 0 never runs it.
+#KAJI_PAP_AUDIT="1"
 # Where Trivy comes from if you keep it in your own repository: a directory laid out like the GitHub release (trivy_<version>_Linux-64bit.tar.gz and
 # trivy_<version>_checksums.txt; default https://github.com/aquasecurity/trivy/releases/download/v<version>), or a Trivy you installed.
 #KAJI_TRIVY_URL=""

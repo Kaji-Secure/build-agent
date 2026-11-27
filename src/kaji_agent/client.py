@@ -14,7 +14,7 @@ import time
 
 import websockets
 
-from . import clusterinfo, hostinfo, hostscan, imagescan, nodeprobe, sysinfo
+from . import clusterinfo, hostinfo, hostscan, imagescan, nodeprobe, papaudit, sysinfo
 from .kube import KubeError
 from .sysinfo import schedulable  # noqa: F401  (what a node can take: see there)
 from .runner import Runner
@@ -101,6 +101,10 @@ class Agent:
         self.scanning = False
         self.host_scans = os.environ.get("KAJI_HOST_SCAN", "1") != "0"  # a host agent scans its own packages with Trivy (hostscan.py); 0 never does
         self.host_scanned = None  # (when, whether it worked) of the last scan of this host
+        self.pap_audits = os.environ.get("KAJI_PAP_AUDIT", "1") != "0"  # a host agent runs the console's pap (audit+) when the plan includes it (papaudit.py); 0 never does
+        self.pap_offer = None  # what the console's welcome said of its pap (papaudit.check_offer), or None: the plan has none, or no pap for this architecture
+        self.audited = None  # (when, whether it worked) of the last audit of this host
+        self.auditing = False
 
     async def session(self, ws):
         async def send(message):
@@ -120,6 +124,18 @@ class Agent:
             finally:
                 self.scanning = False
 
+        async def audit_host():  # the host's packages against NVD or OSV, with the pap the console gave (papaudit.py): minutes, so not in the report's way
+            try:
+                result = await asyncio.to_thread(
+                    papaudit.audit, papaudit.base_of(self.url), self.token, self.pap_offer
+                )
+                self.audited = (time.monotonic(), not result["error"])
+                if result["error"]:
+                    log.warning("could not audit this host: %s", result["error"])
+                await send({"type": "report", "kind": "audit", "report": result})
+            finally:
+                self.auditing = False
+
         async def report():  # a host says what it is and what is installed: read off the event loop, it walks the package database
             await send(
                 {
@@ -131,6 +147,10 @@ class Agent:
             if self.host_scans and not self.scanning and hostscan.due(self.host_scanned, time.monotonic()):
                 self.scanning = True
                 running.add(task := asyncio.create_task(scan_host()))
+                task.add_done_callback(running.discard)
+            if self.pap_audits and self.pap_offer and not self.auditing and papaudit.due(self.audited, time.monotonic()):
+                self.auditing = True
+                running.add(task := asyncio.create_task(audit_host()))
                 task.add_done_callback(running.discard)
 
         async def cluster_report():  # a builder in a cluster also says what the cluster is: its nodes' OS and the images that run in it (clusterinfo.py)
@@ -224,6 +244,7 @@ class Agent:
                     raise SystemExit(f"the gateway refused this agent: {msg.get('reason') or 'no reason given'}")
                 elif msg.get("type") == "welcome":
                     log.info("connected to %s", self.url)
+                    self.pap_offer = papaudit.check_offer(msg.get("pap")) if self.role == "host" else None
                     if runner:
                         running.update(await runner.resume())
                     if self.role in ("host", "builder") and reporting is None:
