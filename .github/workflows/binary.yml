@@ -38,6 +38,9 @@ jobs:
           chmod +x "dist-out/kaji-agent-linux-${{ matrix.arch }}"
           "dist-out/kaji-agent-linux-${{ matrix.arch }}" --help
           KAJI_TOKEN= "dist-out/kaji-agent-linux-${{ matrix.arch }}" --role host 2>&1 | grep -q "a token is needed"
+      - name: It starts on the oldest glibc we support (Ubuntu 22.04: 2.35)
+        run: |
+          docker run --rm -v "$PWD/dist-out:/o:ro" ubuntu:22.04 "/o/kaji-agent-linux-${{ matrix.arch }}" --help
       - uses: actions/upload-artifact@v4
         with:
           name: kaji-agent-linux-${{ matrix.arch }}
