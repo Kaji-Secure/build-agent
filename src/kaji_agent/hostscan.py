@@ -31,7 +31,7 @@ from . import enroll, imagescan
 
 log = logging.getLogger("kaji_agent")
 
-TRIVY_VERSION = "0.58.1"
+TRIVY_VERSION = "0.76.2"
 RELEASE = "https://github.com/aquasecurity/trivy/releases/download/v{version}"
 ASSETS = {"x86_64": "Linux-64bit", "aarch64": "Linux-ARM64"}  # platform.machine() -> the release's name for it
 MAX_DOWNLOAD = 200 * 1024 * 1024  # bytes: the archive is about 50 MB
