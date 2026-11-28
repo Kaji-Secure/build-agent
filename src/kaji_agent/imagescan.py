@@ -30,7 +30,7 @@ RETRY_EVERY = 3600  # seconds before an image that could not be scanned is tried
 PARALLEL = 2  # Jobs at a time
 MAX_FINDINGS = 500  # per image, worst first
 SEVERITY = {"CRITICAL": "high", "HIGH": "high", "MEDIUM": "normal", "LOW": "low", "UNKNOWN": "low"}
-RANK = {"high": 0, "normal": 1, "low": 2}
+RANK = {"high": 0, "normal": 1, "low": 2, "unknown": 3}  # unknown: only where the caller keeps it (a host)
 COMMAND = [
     "sh",
     "-c",
@@ -109,9 +109,11 @@ def parse(log_text):
     return report_of(data)
 
 
-def report_of(data):
-    """``(os, total, findings)`` of Trivy's JSON report (a dict): the OS it recognised (``debian 12.5``, empty if none), how many findings there are, and the first ``MAX_FINDINGS``, worst first."""
+def findings_of(data, keep_unknown=False):
+    """``(os, findings)``: the OS Trivy recognised (``debian 12.5``, empty if none) and every finding of its report (a dict), worst first. A severity Trivy
+    does not give is ``low``, or with ``keep_unknown`` ``unknown``: a host's page says "unknown" and does not call it low."""
     os_info = ((data.get("Metadata") or {}).get("OS") or {}) if isinstance(data, dict) else {}
+    other = "unknown" if keep_unknown else "low"
     found = {}
     for result in (data.get("Results") or []) if isinstance(data, dict) else []:
         for v in result.get("Vulnerabilities") or []:
@@ -123,13 +125,29 @@ def report_of(data):
                 "package": _text(v["PkgName"], 200),
                 "installed": _text(v.get("InstalledVersion"), 100),
                 "fixed": _text(v.get("FixedVersion"), 100),
-                "severity": SEVERITY.get(str(v.get("Severity")).upper(), "low"),
+                "severity": SEVERITY.get(str(v.get("Severity")).upper(), other)
+                if str(v.get("Severity")).upper() != "UNKNOWN"
+                else other,
                 "title": _text(v.get("Title"), 300),
                 "url": _text(v.get("PrimaryURL"), 300),
             }
     findings = sorted(found.values(), key=lambda f: (RANK[f["severity"]], f["package"], f["cve"]))
     os_name = " ".join(x for x in (os_info.get("Family"), os_info.get("Name")) if x)
-    return _text(os_name, 60), len(findings), findings[:MAX_FINDINGS]
+    return _text(os_name, 60), findings
+
+
+def counts_of(findings):
+    """``{"high": n, "normal": n, "low": n, "unknown": n}`` of ``findings``: how many of each severity, all of them, not only the ones that are sent."""
+    counts = dict.fromkeys(RANK, 0)
+    for f in findings:
+        counts[f["severity"]] += 1
+    return counts
+
+
+def report_of(data):
+    """``(os, total, findings)`` of Trivy's JSON report (a dict): the OS it recognised, how many findings there are, and the first ``MAX_FINDINGS``, worst first."""
+    os_name, findings = findings_of(data)
+    return os_name, len(findings), findings[:MAX_FINDINGS]
 
 
 PULL_FAILURES = ("ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull")  # the pod cannot start: ErrImagePull alone is the first try, it may still work

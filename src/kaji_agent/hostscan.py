@@ -133,6 +133,7 @@ def _result(**fields):
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "os": "",
         "total": 0,
+        "counts": {},
         "findings": [],
         "error": "",
         **fields,
@@ -140,7 +141,7 @@ def _result(**fields):
 
 
 def scan(directory=None, environ=os.environ, run=subprocess.run, **kw):
-    """The scan of this host as a dict (``scanned_at``, ``os``, ``total``, ``findings``, ``error``). Blocking: the agent calls it in a thread. ``kw`` goes to :func:`find_trivy`."""
+    """The scan of this host as a dict (``scanned_at``, ``os``, ``total``, ``counts`` by severity, ``findings``, ``error``). Blocking: the agent calls it in a thread. ``kw`` goes to :func:`find_trivy`."""
     root = host_root(environ)
     directory = Path(directory) if directory else cache_dir(environ)
     try:
@@ -169,8 +170,8 @@ def scan(directory=None, environ=os.environ, run=subprocess.run, **kw):
                 data = json.loads(out.read_text())
             except ValueError:
                 raise ScanError("Trivy's report is not JSON") from None
-        os_name, total, findings = imagescan.report_of(data)
-        return _result(os=os_name, total=total, findings=findings)
+        os_name, found = imagescan.findings_of(data, keep_unknown=True)
+        return _result(os=os_name, total=len(found), counts=imagescan.counts_of(found), findings=found[: imagescan.MAX_FINDINGS])
     except ScanError as err:
         return _result(error=imagescan._text(str(err), 300))
 

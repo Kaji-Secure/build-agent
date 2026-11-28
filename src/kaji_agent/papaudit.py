@@ -113,19 +113,26 @@ def write_config(directory, root):
     return conf
 
 
+RANK = {"high": 0, "normal": 1, "low": 2, "unknown": 3}
+
+
 def _severity(finding, source):
+    """``high``, ``normal`` or ``low`` when the source says so, else ``unknown``: no severity is not a low one."""
     if source == "osv":
-        return {"high": "high", "medium": "normal"}.get(str(finding.get("urgency") or "").lower(), "low")
-    return SEVERITY.get(str(finding.get("severity") or "").upper(), "low")
+        return {"high": "high", "critical": "high", "medium": "normal", "low": "low", "negligible": "low"}.get(
+            str(finding.get("urgency") or "").lower(), "unknown"
+        )
+    return SEVERITY.get(str(finding.get("severity") or "").upper(), "unknown")
 
 
 def normalise(data):
-    """``(source, checked, unchecked, stale, findings)`` of what audit+ printed (``--json``, either source's shape); raise ``AuditError`` if it is neither."""
+    """``(source, checked, unchecked, stale, findings, counts)`` of what audit+ printed (``--json``, either source's shape); raise ``AuditError`` if it is neither.
+    ``counts`` is by severity over all the findings; ``findings`` are the worst ``MAX_FINDINGS``."""
     if not (isinstance(data, dict) and data.get("source") in ("nvd", "osv") and isinstance(data.get("findings"), list)):
         raise AuditError("pap printed a report in a shape that is not known")
     source = data["source"]
     findings = []
-    for f in data["findings"][:MAX_FINDINGS]:
+    for f in data["findings"]:
         if not isinstance(f, dict):
             continue
         findings.append(
@@ -141,9 +148,20 @@ def normalise(data):
                 "url": f.get("url") or "",
             }
         )
+    counts = dict.fromkeys(RANK, 0)
+    for f in findings:
+        counts[f["severity"]] += 1
+    findings.sort(key=lambda f: RANK[f["severity"]])  # stable: the worst first, pap's order within a severity
     checked = data.get("packages_checked")
     unchecked = data.get("packages_unmapped") if source == "nvd" else 0
-    return source, checked if isinstance(checked, int) else 0, unchecked if isinstance(unchecked, int) else 0, data.get("stale_data") is True, findings
+    return (
+        source,
+        checked if isinstance(checked, int) else 0,
+        unchecked if isinstance(unchecked, int) else 0,
+        data.get("stale_data") is True,
+        findings[:MAX_FINDINGS],
+        counts,
+    )
 
 
 def _result(**fields):
@@ -155,6 +173,7 @@ def _result(**fields):
         "unchecked": 0,
         "stale": False,
         "total": 0,
+        "counts": {},
         "findings": [],
         "error": "",
         **fields,
@@ -162,7 +181,7 @@ def _result(**fields):
 
 
 def audit(base, token, offer, directory=None, environ=os.environ, run=subprocess.run, fetch=_fetch):
-    """The audit of this host as a dict (``scanned_at``, ``pap``, ``source``, ``checked``, ``unchecked``, ``stale``, ``total``, ``findings``, ``error``). Blocking: the agent calls it in a thread."""
+    """The audit of this host as a dict (``scanned_at``, ``pap``, ``source``, ``checked``, ``unchecked``, ``stale``, ``total``, ``counts`` by severity, ``findings``, ``error``). Blocking: the agent calls it in a thread."""
     directory = Path(directory) if directory else hostscan.cache_dir(environ) / "pap"
     root = hostscan.host_root(environ)
     try:
@@ -182,8 +201,8 @@ def audit(base, token, offer, directory=None, environ=os.environ, run=subprocess
         except ValueError:
             lines = [ln for ln in (done.stderr or "").strip().splitlines() if ln.strip()]
             raise AuditError(imagescan._text(lines[-1], 300) if lines else f"pap audit+ failed ({done.returncode})") from None
-        source, checked, unchecked, stale, findings = normalise(data)
-        return _result(pap=offer["version"], source=source, checked=checked, unchecked=unchecked, stale=stale, total=len(findings), findings=findings)
+        source, checked, unchecked, stale, findings, counts = normalise(data)
+        return _result(pap=offer["version"], source=source, checked=checked, unchecked=unchecked, stale=stale, total=sum(counts.values()), counts=counts, findings=findings)
     except AuditError as err:
         return _result(pap=offer["version"], error=imagescan._text(str(err), 300))
 

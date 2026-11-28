@@ -229,3 +229,15 @@ def test_a_blank_trivy_bin_is_no_setting_and_the_database_repository_reaches_tri
     scan(tmp_path, run=run, env={"KAJI_TRIVY_DB_REPOSITORY": "registry.corp/db:2"})
     scan(tmp_path, run=run)
     assert seen[0]["TRIVY_DB_REPOSITORY"] == "registry.corp/db:2" and "TRIVY_DB_REPOSITORY" not in seen[1]
+
+
+def test_a_severity_trivy_does_not_give_is_unknown_and_every_finding_is_counted(tmp_path):
+    vulns = [
+        {"VulnerabilityID": "CVE-2026-0001", "PkgName": "a", "Severity": "CRITICAL"},
+        {"VulnerabilityID": "CVE-2026-0002", "PkgName": "a", "Severity": "UNKNOWN"},
+        {"VulnerabilityID": "CVE-2026-0003", "PkgName": "b", "Severity": "MEDIUM"},
+    ]
+    report = {"Metadata": {"OS": {"Family": "ubuntu", "Name": "22.04"}}, "Results": [{"Vulnerabilities": vulns}]}
+    got = scan(tmp_path, run=fake_run(report=report))
+    assert got["total"] == 3 and got["counts"] == {"high": 1, "normal": 1, "low": 0, "unknown": 1}
+    assert [f["severity"] for f in got["findings"]] == ["high", "normal", "unknown"]

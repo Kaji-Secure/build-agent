@@ -92,10 +92,10 @@ def test_a_download_that_fails_is_said(tmp_path):
 
 
 def test_both_shapes_of_what_audit_prints_become_one():
-    source, checked, unchecked, stale, found = papaudit.normalise(NVD)
+    source, checked, unchecked, stale, found, _ = papaudit.normalise(NVD)
     assert (source, checked, unchecked, stale) == ("nvd", 40, 7, False)
     assert found[0] | {} == {"cve": "CVE-2023-0001", "package": "dev-libs/openssl-3.0.9", "severity": "high", "tier": "confirmed", "cvss": 7.5, "fixed": "", "advisory": "202301-01", "summary": "s", "url": "https://nvd.nist.gov/vuln/detail/CVE-2023-0001"}
-    source, checked, unchecked, stale, found = papaudit.normalise(OSV)
+    source, checked, unchecked, stale, found, _ = papaudit.normalise(OSV)
     assert (source, checked, unchecked, stale) == ("osv", 300, 0, True)
     assert found[0]["package"] == "openssl-3.0.11-1" and found[0]["severity"] == "normal" and found[0]["fixed"] == "3.0.13"
     with pytest.raises(papaudit.AuditError):
@@ -185,3 +185,24 @@ async def test_without_an_offer_or_when_switched_off_nothing_is_run(monkeypatch)
         async with websockets.connect(url, additional_headers={"Authorization": "Bearer kb_x"}) as ws:
             await asyncio.wait_for(Agent(url, "kb_x", role="host", interval=3600).session(ws), 10)
         server.close()
+
+
+def test_a_finding_with_no_severity_is_unknown_and_all_of_them_are_counted():
+    data = {
+        "source": "osv",
+        "findings": [
+            {"cve": "CVE-2026-0001", "package": "a", "version": "1", "urgency": "low"},
+            {"cve": "CVE-2026-0002", "package": "b", "version": "1"},
+            {"cve": "CVE-2026-0003", "package": "c", "version": "1", "urgency": "high"},
+        ],
+    }
+    *_, found, counts = papaudit.normalise(data)
+    assert counts == {"high": 1, "normal": 0, "low": 1, "unknown": 1}
+    assert [f["severity"] for f in found] == ["high", "low", "unknown"]  # worst first
+
+
+def test_the_total_is_every_finding_not_the_ones_that_are_sent(monkeypatch):
+    monkeypatch.setattr(papaudit, "MAX_FINDINGS", 2)
+    data = {"source": "nvd", "findings": [{"cve": f"CVE-2026-{n:04}", "package": "p", "severity": "HIGH"} for n in range(5)]}
+    *_, found, counts = papaudit.normalise(data)
+    assert len(found) == 2 and sum(counts.values()) == 5
