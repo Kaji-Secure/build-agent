@@ -6,6 +6,7 @@ import os
 from . import enroll, tls
 from .client import BUILT, REPORT_EVERY, ROLES, Agent
 from .kube import Kube
+from .version import agent_version
 
 
 def main():
@@ -13,6 +14,7 @@ def main():
         prog="kaji-agent",
         description="Run kaji builds on this node, or report this host to kaji.",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {agent_version()}")
     parser.add_argument("--url", default=os.environ.get("KAJI_URL", "wss://console.kaji.systems/agent/ws"))
     parser.add_argument("--token", default=os.environ.get("KAJI_TOKEN", ""), help="the builder's token (or KAJI_TOKEN)")
     parser.add_argument(
