@@ -212,7 +212,7 @@ async def test_no_job_is_started_when_the_user_switched_the_scan_off(monkeypatch
 
 
 def test_without_a_setting_the_public_trivy_is_used_and_a_blank_one_is_no_setting():
-    assert imagescan.trivy_image({}) == imagescan.TRIVY_IMAGE == "ghcr.io/aquasecurity/trivy:0.58.1"
+    assert imagescan.trivy_image({}) == imagescan.TRIVY_IMAGE == "ghcr.io/aquasecurity/trivy:0.76.2"
     assert imagescan.trivy_image({"KAJI_TRIVY_IMAGE": "  "}) == imagescan.TRIVY_IMAGE
     assert imagescan.trivy_image({"KAJI_TRIVY_IMAGE": " registry.corp/sec/trivy:1 "}) == "registry.corp/sec/trivy:1"
     assert imagescan.setting("KAJI_TRIVY_DB_REPOSITORY", {}) == ""

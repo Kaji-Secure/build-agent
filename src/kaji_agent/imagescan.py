@@ -20,7 +20,7 @@ from . import nodeprobe
 
 log = logging.getLogger("kaji_agent")
 
-TRIVY_IMAGE = "ghcr.io/aquasecurity/trivy:0.58.1"
+TRIVY_IMAGE = "ghcr.io/aquasecurity/trivy:0.76.2"
 LABEL = "kaji.dev/probe"  # not the task label: a restarted agent follows the Jobs that carry that one (runner.LABEL)
 MARKER = "KAJI_SCAN_REPORT"
 DEADLINE = 900  # seconds for one image: the first Job on a node downloads the database
