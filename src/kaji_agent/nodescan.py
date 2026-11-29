@@ -35,7 +35,7 @@ COMMAND = [
     "-c",
     "trivy rootfs --quiet --no-progress --scanners vuln --pkg-types os --skip-dirs "
     + ",".join(f"/host/{d}" for d in SKIP)
-    + f" --format json --output /tmp/report.json /host >&2 && echo {imagescan.MARKER} && cat /tmp/report.json",
+    + f" --format template --template '{imagescan.TEMPLATE}' --output /tmp/report.json /host >&2 && echo {imagescan.MARKER} && cat /tmp/report.json",
 ]
 
 

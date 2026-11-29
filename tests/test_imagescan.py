@@ -6,6 +6,7 @@ import pytest
 import websockets
 from kaji_agent import imagescan
 from kaji_agent.client import Agent
+from kaji_agent.kube import KubeError
 
 NS = "kaji-agent"
 DIGEST = "sha256:" + "a" * 64
@@ -28,7 +29,27 @@ TRIVY = {
 
 
 def log_of(report, noise="2024-01-01 WARN something\n"):
-    return f"{noise}{imagescan.MARKER}\n{json.dumps(report)}\n"
+    """What the Job prints for a Trivy report: a JSON line for each target and each finding (imagescan.TEMPLATE)."""
+    os_info = (report.get("Metadata") or {}).get("OS") or {}
+    lines = []
+    for result in report.get("Results") or []:
+        target = f"x ({os_info['Family']} {os_info['Name']})" if result.get("Class") == "os-pkgs" else "app"
+        lines.append(json.dumps({"t": target, "c": result.get("Class")}))
+        for v in result.get("Vulnerabilities") or []:
+            lines.append(
+                json.dumps(
+                    {
+                        "cve": v["VulnerabilityID"],
+                        "pkg": v["PkgName"],
+                        "inst": v.get("InstalledVersion", ""),
+                        "fix": v.get("FixedVersion", ""),
+                        "sev": v.get("Severity", ""),
+                        "title": v.get("Title", ""),
+                        "url": v.get("PrimaryURL", ""),
+                    }
+                )
+            )
+    return f"{noise}{imagescan.MARKER}\n" + "".join(line + "\n" for line in lines)
 
 
 class Kube:
@@ -74,7 +95,7 @@ def test_a_report_gives_the_os_and_the_findings_worst_first_each_once():
 
 
 def test_a_clean_image_has_no_findings_and_no_error():
-    found = run(Kube(log_of({"Metadata": {"OS": {"Family": "alpine", "Name": "3.20"}}, "Results": [{"Vulnerabilities": None}]})))
+    found = run(Kube(log_of({"Metadata": {"OS": {"Family": "alpine", "Name": "3.20"}}, "Results": [{"Class": "os-pkgs", "Vulnerabilities": None}]})))
     assert found["error"] == "" and found["findings"] == [] and found["os"] == "alpine 3.20"
 
 
@@ -89,6 +110,38 @@ def test_a_scan_that_could_not_run_says_why_and_is_not_clean():
     assert found["error"] == "FATAL Fatal error: scan error: pull access denied" and found["findings"] == []
     assert "not JSON" in run(Kube(f"{imagescan.MARKER}\n<html>"))["error"]
     assert run(Kube(""))["error"] == "Trivy printed nothing"
+    cut = log_of(TRIVY) + '{"cve":"CVE-2024-9","pkg":"cut-off-by-the-limi'  # a log cut at LOG_LIMIT: the last line is lost, the rest is kept
+    assert run(Kube(cut))["total"] == 3 and run(Kube(f"{imagescan.MARKER}\n"))["error"] == ""  # nothing printed after the marker: nothing found
+
+
+class Leftover(Kube):
+    """A cluster that still has the Job of an agent that died: the first POST is refused as a duplicate, and the Job is gone once it is deleted."""
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, **kw)
+        self.left = True
+
+    def request(self, method, path, body=None, raw=False):
+        if method == "POST" and self.left:
+            self.calls.append((method, path))
+            raise KubeError(409, "already exists")
+        if method == "DELETE":
+            self.left = False
+        if method == "GET" and "/jobs/" in path and self.left is False and not self.jobs:
+            raise KubeError(404, "gone")
+        return super().request(method, path, body, raw)
+
+
+def test_a_job_left_by_an_agent_that_died_is_taken_away_and_the_scan_goes_on():
+    found = run(Leftover(log_of(TRIVY)))
+    assert found["error"] == "" and found["total"] == 3
+
+
+def test_the_log_is_read_with_a_limit_and_a_job_that_cannot_be_made_or_does_not_end_is_an_error():
+    kube = Kube(log_of(TRIVY))
+    run(kube)
+    assert any("/log?limitBytes=" in path for _, path in kube.calls)
+    test_a_job_that_cannot_be_made_or_does_not_end_is_an_error()
 
 
 def test_a_job_that_cannot_be_made_or_does_not_end_is_an_error():

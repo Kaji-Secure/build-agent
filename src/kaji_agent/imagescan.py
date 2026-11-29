@@ -31,11 +31,23 @@ PARALLEL = 2  # Jobs at a time
 MAX_FINDINGS = 500  # per image, worst first
 SEVERITY = {"CRITICAL": "high", "HIGH": "high", "MEDIUM": "normal", "LOW": "low", "UNKNOWN": "low"}
 RANK = {"high": 0, "normal": 1, "low": 2, "unknown": 3}  # unknown: only where the caller keeps it (a host)
+LOG_LIMIT = 16 * 1024 * 1024  # bytes of a Job's log the agent reads: the report is a line a finding, so a cut one only loses the last findings
+# Trivy's own JSON is some 3 KB a finding (descriptions, references, CVSS): a node's was 69 MB, more than the agent's memory. The Job prints one short JSON line for each target
+# (``t``: its name, ending in ``(<os> <version>)`` for the operating system's packages, ``c``: its class) and one for each finding, with only what the console keeps.
+TEMPLATE = (
+    '{{- range . -}}\n'
+    '{"t":{{ toJson .Target }},"c":{{ toJson .Class }}}\n'
+    '{{ range .Vulnerabilities -}}\n'
+    '{"cve":{{ toJson .VulnerabilityID }},"pkg":{{ toJson .PkgName }},"inst":{{ toJson .InstalledVersion }},"fix":{{ toJson .FixedVersion }},'
+    '"sev":{{ toJson .Severity }},"title":{{ toJson .Title }},"url":{{ toJson .PrimaryURL }}}\n'
+    '{{ end -}}\n'
+    '{{ end -}}'
+)
 COMMAND = [
     "sh",
     "-c",
-    f'trivy image --quiet --no-progress --scanners vuln --format json --output /tmp/report.json "$1" >&2'
-    f' && echo {MARKER} && cat /tmp/report.json',
+    f"trivy image --quiet --no-progress --scanners vuln --format template --template '{TEMPLATE}' --output /tmp/report.json \"$1\" >&2"
+    f" && echo {MARKER} && cat /tmp/report.json",
     "trivy",
 ]
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -99,15 +111,39 @@ def _text(value, size):
 
 def parse(log_text):
     """``(os, total, findings, counts)`` from the Job's log, or raise ``ValueError`` with why there is no report. ``findings`` are worst first and at most ``MAX_FINDINGS``;
-    ``counts`` is how many there are of each severity, all of them."""
+    ``counts`` is how many there are of each severity, all of them. The report is what ``TEMPLATE`` prints, a JSON line each; a line that is not one (the end of a log that was cut
+    at ``LOG_LIMIT``) is left out. A report with no lines is a scan that found nothing."""
     if MARKER not in log_text:
         lines = [ln for ln in log_text.strip().splitlines() if ln.strip()]
         raise ValueError(_text(lines[-1], 300) if lines else "Trivy printed nothing")
-    try:
-        data = json.loads(log_text.split(MARKER, 1)[1])
-    except ValueError:
-        raise ValueError("Trivy's report is not JSON") from None
-    return report_of(data)
+    os_name, found, understood, other = "", [], False, False
+    for line in log_text.split(MARKER, 1)[1].splitlines():
+        try:
+            item = json.loads(line) if line.startswith("{") else None
+        except ValueError:
+            item = None
+        if not isinstance(item, dict):
+            other = other or bool(line.strip())
+            continue
+        understood = True
+        if "cve" in item:
+            found.append(
+                {
+                    "VulnerabilityID": item.get("cve"),
+                    "PkgName": item.get("pkg"),
+                    "InstalledVersion": item.get("inst"),
+                    "FixedVersion": item.get("fix"),
+                    "Severity": item.get("sev"),
+                    "Title": item.get("title"),
+                    "PrimaryURL": item.get("url"),
+                }
+            )
+        elif item.get("c") == "os-pkgs" and not os_name:
+            named = re.search(r"\(([^()]*)\)\s*$", str(item.get("t") or ""))  # "<target> (ubuntu 22.04)"
+            os_name = named.group(1) if named else ""
+    if other and not understood:
+        raise ValueError("Trivy's report is not JSON lines")
+    return report_of({"Metadata": {"OS": {"Family": os_name}}, "Results": [{"Vulnerabilities": found}]})
 
 
 def findings_of(data, keep_unknown=False):
@@ -183,7 +219,20 @@ def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monot
     base = f"/apis/batch/v1/namespaces/{kube.namespace}/jobs"
     name = job["metadata"]["name"]
     try:
-        kube.request("POST", base, job)
+        try:
+            kube.request("POST", base, job)
+        except OSError as err:
+            if getattr(err, "status", None) != 409:
+                raise
+            # a Job of this name is left from an agent that died in the middle of it (the cluster removes it five minutes after it ends): take it away, once, and make ours
+            kube.request("DELETE", f"{base}/{name}?propagationPolicy=Foreground")
+            for _ in range(30):
+                try:
+                    kube.request("GET", f"{base}/{name}")
+                except OSError:
+                    break
+                sleep(poll)
+            kube.request("POST", base, job)
     except OSError as err:
         return "", _text(f"could not start the scan: {err}", 300)
     try:
@@ -202,7 +251,7 @@ def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monot
         pods = (kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods?labelSelector=job-name%3D{name}") or {}).get("items", [])
         text = ""
         if pods:
-            text = kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods/{pods[0]['metadata']['name']}/log", raw=True) or ""
+            text = kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods/{pods[0]['metadata']['name']}/log?limitBytes={LOG_LIMIT}", raw=True) or ""
         return text, ""
     except OSError as err:
         return "", _text(f"could not read the scan: {err}", 300)
