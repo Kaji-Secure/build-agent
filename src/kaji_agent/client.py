@@ -100,6 +100,7 @@ class Agent:
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
         self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
         self.scanning = False
+        self.pull_logins = os.environ.get("KAJI_PULL_SECRETS", "0") == "1"  # the chart's imageScan.pullSecrets: read the pull secrets of the workloads, for images in private registries
         self.node_scans = os.environ.get("KAJI_NODE_SCAN", "0") == "1"  # the chart's nodeScan.enabled: a Trivy Job on each node, with its root mounted read-only (nodescan.py); off unless asked for
         self.node_scanned = {}  # node -> (when, whether it worked, its OS image and kernel then)
         self.node_scanning = False
@@ -166,7 +167,7 @@ class Agent:
                 log.warning("could not read the cluster: %s", err)
                 return
             if found:
-                await send({"type": "report", "kind": "cluster", "report": found})
+                await send({"type": "report", "kind": "cluster", "report": clusterinfo.for_console(found)})
                 if self.image_scans and not self.scanning:
                     self.scanning = True
                     running.add(task := asyncio.create_task(scan_images(found.get("images") or [])))  # a scan takes minutes: the timer goes on meanwhile
@@ -186,11 +187,17 @@ class Agent:
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
                 slots = asyncio.Semaphore(imagescan.PARALLEL)
+                refs = {e.get("digest"): e.get("pull_secrets") for e in images}
 
                 async def one(image, digest):
                     async with slots:
+                        login = (
+                            await asyncio.to_thread(imagescan.login_for, self.kube, image, refs.get(digest))
+                            if self.pull_logins
+                            else None
+                        )
                         result = await asyncio.to_thread(
-                            imagescan.scan, self.kube, image, digest, self.trivy_image, secrets, self.trivy_db
+                            imagescan.scan, self.kube, image, digest, self.trivy_image, secrets, self.trivy_db, login=login
                         )
                     self.scanned[digest] = (time.monotonic(), not result["error"])
                     if result["error"]:

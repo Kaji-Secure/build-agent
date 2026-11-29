@@ -41,6 +41,10 @@ nodeScan:
 
 imageScan:
   enabled: true
+  # An image in a private registry needs the login its workloads pull it with. true: the agent may READ THE SECRETS OF ALL NAMESPACES (the RBAC adds `get` on secrets, as
+  # Trivy Operator's does), and gives each scan Job only the entries of the image's registry, in a Secret that the Job owns and that goes with it. false: such an image is shown
+  # as not scanned (the registry wants a login).
+  pullSecrets: false
   # Where Trivy comes from, for an organization that keeps it in its own repositories. Each one left empty is the public one.
   image: ""         # the Trivy image the Jobs run; empty: ghcr.io/aquasecurity/trivy (the version this agent was tested with). The namespace needs a pull secret for it (see below). For example registry.corp.example/security/trivy:0.58.1
   dbRepository: ""  # Trivy's vulnerability database as an OCI repository; empty: ghcr.io/aquasecurity/trivy-db:2. For example registry.corp.example/security/trivy-db:2

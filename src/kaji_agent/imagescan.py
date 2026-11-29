@@ -8,6 +8,7 @@ Trivy fetches the image itself, so an image that needs credentials is reported a
 so. The Job also downloads Trivy's vulnerability database (``KAJI_TRIVY_IMAGE``'s default source, ghcr.io).
 """
 
+import base64
 import hashlib
 import json
 import logging
@@ -66,7 +67,7 @@ def reference(image, digest):
     return f"{name}@{digest}"
 
 
-def scan_job(kube, image, digest, trivy_image, pull_secrets, db_repository=""):
+def scan_job(kube, image, digest, trivy_image, pull_secrets, db_repository="", login=False):
     labels = {LABEL: "scan"}
     return {
         "apiVersion": "batch/v1",
@@ -81,15 +82,18 @@ def scan_job(kube, image, digest, trivy_image, pull_secrets, db_repository=""):
                 "spec": {
                     "restartPolicy": "Never",
                     "imagePullSecrets": pull_secrets,
-                    "volumes": [{"name": "tmp", "emptyDir": {}}],
+                    "volumes": [{"name": "tmp", "emptyDir": {}}]
+                    + ([{"name": "login", "secret": {"secretName": job_name(digest)}}] if login else []),
                     "containers": [
                         {
                             "name": "trivy",
                             "image": trivy_image,
                             "command": COMMAND + [reference(image, digest)],
                             "env": [{"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}]
-                            + ([{"name": "TRIVY_DB_REPOSITORY", "value": db_repository}] if db_repository else []),
-                            "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}],
+                            + ([{"name": "TRIVY_DB_REPOSITORY", "value": db_repository}] if db_repository else [])
+                            + ([{"name": "DOCKER_CONFIG", "value": "/login"}] if login else []),
+                            "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}]
+                            + ([{"name": "login", "mountPath": "/login", "readOnly": True}] if login else []),
                             "resources": {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}},
                             "securityContext": {
                                 "runAsUser": 65534,
@@ -252,7 +256,29 @@ def _result(image, digest, **fields):
     }
 
 
-def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep):
+def put_login(kube, base, name, login):
+    """Make the Secret of the registry's login owned by the Job ``name`` (the pod waits for it): the cluster removes it with the Job, and it is removed at once when the scan ends."""
+    job = kube.request("GET", f"{base}/{name}") or {}
+    secret = {
+        **login,
+        "metadata": {
+            "name": name,
+            "namespace": kube.namespace,
+            "labels": {LABEL: "scan"},
+            "ownerReferences": [{"apiVersion": "batch/v1", "kind": "Job", "name": name, "uid": (job.get("metadata") or {}).get("uid", "")}],
+        },
+    }
+    path = f"/api/v1/namespaces/{kube.namespace}/secrets"
+    try:
+        kube.request("POST", path, secret)
+    except OSError as err:
+        if getattr(err, "status", None) != 409:
+            raise
+        kube.request("DELETE", f"{path}/{name}")
+        kube.request("POST", path, secret)
+
+
+def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep, login=None):
     """Run a Trivy Job and read what it printed: ``(log text, "")``, or ``("", why it did not run)``. The Job is removed either way. Blocking: the agent calls it in a thread."""
     base = f"/apis/batch/v1/namespaces/{kube.namespace}/jobs"
     name = job["metadata"]["name"]
@@ -271,6 +297,8 @@ def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monot
                     break
                 sleep(poll)
             kube.request("POST", base, job)
+        if login:
+            put_login(kube, base, name, login)
     except OSError as err:
         return "", _text(f"could not start the scan: {err}", 300)
     try:
@@ -300,10 +328,10 @@ def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monot
             pass
 
 
-def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repository="", deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep):
+def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repository="", deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep, login=None):
     """The scan of one image as a dict (``image``, ``digest``, ``scanned_at``, ``os``, ``total``, ``findings``, ``error``). ``error`` says why the image was not scanned; the findings
     are then empty, which is not "clean". Blocking: the agent calls it in a thread."""
-    text, error = run_job(kube, scan_job(kube, image, digest, trivy_image, list(pull_secrets), db_repository), trivy_image, deadline, poll, now, sleep)
+    text, error = run_job(kube, scan_job(kube, image, digest, trivy_image, list(pull_secrets), db_repository, bool(login)), trivy_image, deadline, poll, now, sleep, login)
     if error:
         return _result(image, digest, error=error)
     try:
@@ -342,3 +370,41 @@ def pull_secrets_of_agent(kube):
     those of its namespace's service account, as any pod does."""
     found = nodeprobe.own_pod(kube)
     return found[1] if found else []
+
+
+def registry_of(name):
+    """The registry host of an image or of a key of a Docker config: ``registry.example.com`` of ``registry.example.com/team/app:1`` and of ``https://registry.example.com/v1/``; Docker Hub's names all become ``docker.io``."""
+    name = re.sub(r"^https?://", "", name).split("/")[0] if "/" in name or re.match(r"https?://", name) or "." in name or ":" in name else ""
+    return "docker.io" if name in ("", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com") else name
+
+
+def image_registry(image):
+    """The registry an image is pulled from: its first path part when that looks like a host (a dot, a port or ``localhost``), else Docker Hub."""
+    first = image.split("/")[0]
+    return registry_of(first) if "/" in image and ("." in first or ":" in first or first == "localhost") else "docker.io"
+
+
+def login_for(kube, image, refs):
+    """The Secret (a ``config.json``) with the credentials for the registry of ``image``, from the pull secrets ``refs`` (``{namespace, name}``) of the pods that run it: only the entries for that registry, never the rest. ``None``
+    when none has one or may be read. This is what Trivy Operator does; the agent's RBAC allows it only when the chart says so (``imageScan.pullSecrets``)."""
+    want, found = image_registry(image), {}
+    for ref in refs or []:
+        try:
+            secret = kube.request("GET", f"/api/v1/namespaces/{ref['namespace']}/secrets/{ref['name']}") or {}
+            data = secret.get("data") or {}
+            raw = data.get(".dockerconfigjson") or data.get(".dockercfg") or ""
+            config = json.loads(base64.b64decode(raw)) if raw else {}
+        except (OSError, ValueError):
+            continue
+        auths = config.get("auths") if isinstance(config.get("auths"), dict) else config
+        for key, entry in (auths or {}).items():
+            if isinstance(entry, dict) and registry_of(key) == want:
+                found.setdefault(key, entry)
+    if not found:
+        return None
+    return {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "type": "Opaque",
+        "stringData": {"config.json": json.dumps({"auths": found})},
+    }

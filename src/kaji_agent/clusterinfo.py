@@ -103,9 +103,18 @@ def images(kube):
                 continue
             entry = found.setdefault(key, {"image": c["image"], "digest": digest, "pods": 0, "workloads": []})
             entry["pods"] += 1
+            for ref in (pod.get("spec") or {}).get("imagePullSecrets") or []:  # kept for the scan; ``for_console`` leaves them out of the report
+                secret = {"namespace": workload["namespace"], "name": ref.get("name", "")}
+                if secret["name"] and secret not in entry.setdefault("pull_secrets", []) and len(entry["pull_secrets"]) < 10:
+                    entry["pull_secrets"].append(secret)
             if workload not in entry["workloads"] and len(entry["workloads"]) < MAX_WORKLOADS:
                 entry["workloads"].append(workload)
     return [found[k] for k in sorted(found)]
+
+
+def for_console(found):
+    """The cluster report without what only the agent needs (the names of the pull secrets)."""
+    return {**found, "images": [{k: v for k, v in i.items() if k != "pull_secrets"} for i in found.get("images") or []]}
 
 
 def report(kube):

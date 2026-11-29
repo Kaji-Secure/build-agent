@@ -59,7 +59,7 @@ class Kube:
 
     def __init__(self, log=None, fail_create=False, never=False, pod_status=None):
         self.log, self.fail_create, self.never, self.pod_status = log, fail_create, never, pod_status or {}
-        self.jobs, self.calls = {}, []
+        self.jobs, self.calls, self.posted = {}, [], []
 
     def request(self, method, path, body=None, raw=False):
         self.calls.append((method, path))
@@ -67,6 +67,7 @@ class Kube:
             if self.fail_create:
                 raise OSError("forbidden")
             self.jobs[body["metadata"]["name"]] = body
+            self.posted.append(body)
             return body
         if method == "DELETE":
             self.jobs.pop(path.split("/jobs/")[1].split("?")[0], None)
@@ -329,3 +330,60 @@ def test_a_registry_that_wants_a_login_is_said_so_not_shown_as_the_end_of_its_ht
     )
     with pytest.raises(ValueError, match=r"needs a login \(401\)"):
         imagescan.rows_of(log)
+
+
+def b64(config):
+    import base64
+
+    return base64.b64encode(json.dumps(config).encode()).decode()
+
+
+class Secrets(Kube):
+    """A cluster with pull secrets: ``{(namespace, name): data}``."""
+
+    def __init__(self, secrets, **kw):
+        super().__init__(**kw)
+        self.secrets = secrets
+
+    def request(self, method, path, body=None, raw=False):
+        if method == "GET" and "/secrets/" in path:
+            ns, name = path.split("/namespaces/")[1].split("/secrets/")
+            if (ns, name) not in self.secrets:
+                raise KubeError(403, "forbidden")
+            return {"data": self.secrets[(ns, name)]}
+        return super().request(method, path, body, raw)
+
+
+def test_an_image_gets_only_the_login_of_its_own_registry_from_the_pull_secrets_of_its_pods():
+    kube = Secrets(
+        {
+            ("shop", "regcred"): {
+                ".dockerconfigjson": b64(
+                    {"auths": {"registry.example.com": {"auth": "YTpi"}, "https://index.docker.io/v1/": {"auth": "eDp5"}}}
+                )
+            },
+            ("shop", "old"): {".dockercfg": b64({"registry.example.com": {"auth": "b2xk"}})},
+        }
+    )
+    refs = [{"namespace": "shop", "name": "regcred"}, {"namespace": "shop", "name": "nope"}, {"namespace": "shop", "name": "old"}]
+    login = imagescan.login_for(kube, "registry.example.com/team/app:1", refs)
+    assert json.loads(login["stringData"]["config.json"]) == {"auths": {"registry.example.com": {"auth": "YTpi"}}}
+    hub = imagescan.login_for(kube, "library/nginx:1", refs)
+    assert json.loads(hub["stringData"]["config.json"]) == {"auths": {"https://index.docker.io/v1/": {"auth": "eDp5"}}}
+    assert imagescan.login_for(kube, "ghcr.io/x/y:1", refs) is None
+    assert imagescan.login_for(kube, "registry.example.com/a:1", None) is None
+
+
+def test_a_scan_with_a_login_mounts_it_and_the_secret_is_owned_by_the_job():
+    kube = Kube(log_of(TRIVY))
+    login = {"apiVersion": "v1", "kind": "Secret", "type": "Opaque", "stringData": {"config.json": "{}"}}
+    found = imagescan.scan(kube, "registry.example.com/a:1", DIGEST, login=login, poll=0, sleep=lambda s: None)
+    assert found["error"] == ""
+    name = imagescan.job_name(DIGEST)
+    job = next(b for b in kube.posted if b["kind"] == "Job")
+    spec = job["spec"]["template"]["spec"]
+    assert {"name": "login", "secret": {"secretName": name}} in spec["volumes"]
+    assert {"name": "DOCKER_CONFIG", "value": "/login"} in spec["containers"][0]["env"]
+    secret = next(b for b in kube.posted if b["kind"] == "Secret")
+    assert secret["metadata"]["ownerReferences"][0]["name"] == name
+    assert imagescan.scan_job(kube, "a:1", DIGEST, "t", [])["spec"]["template"]["spec"]["volumes"] == [{"name": "tmp", "emptyDir": {}}]
