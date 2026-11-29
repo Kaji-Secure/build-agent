@@ -98,6 +98,7 @@ class Agent:
         self.trivy_image = imagescan.trivy_image()  # an internal registry's, or the public one when KAJI_TRIVY_IMAGE is not set
         self.trivy_db = imagescan.setting("KAJI_TRIVY_DB_REPOSITORY")  # an internal mirror of Trivy's database; empty: the public one
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
+        self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
         self.scanning = False
         self.host_scans = os.environ.get("KAJI_HOST_SCAN", "1") != "0"  # a host agent scans its own packages with Trivy (hostscan.py); 0 never does
         self.host_scanned = None  # (when, whether it worked) of the last scan of this host
@@ -194,6 +195,11 @@ class Agent:
                 log.warning("could not scan the images: %s", err)
             finally:
                 self.scanning = False
+                if self.rescan:
+                    self.rescan = False
+                    self.scanned.clear()
+                    running.add(again := asyncio.create_task(cluster_report()))
+                    again.add_done_callback(running.discard)
 
         async def every():
             while True:
@@ -222,6 +228,13 @@ class Agent:
                     msg.get("type") == "inspect" and self.role == "host"
                 ):  # asked for, from the console: everything, now
                     await report()
+                elif msg.get("type") == "scan" and self.role == "builder":  # the console's Scan images now: every image again, not only those not scanned in a day
+                    if self.scanning:
+                        self.rescan = True
+                    else:
+                        self.scanned.clear()
+                        running.add(task := asyncio.create_task(cluster_report()))
+                        task.add_done_callback(running.discard)
                 elif msg.get("type") == "cancel":  # the task is dropped: take its Job away (a Job that is gone is fine)
                     if runner:
                         try:

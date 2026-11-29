@@ -191,6 +191,30 @@ async def test_the_agent_sends_the_cluster_and_then_the_scan_of_each_image(monke
     assert agent.scanned[DIGEST][1] is True
 
 
+async def test_the_console_can_ask_for_every_image_again(monkeypatch):
+    seen = []
+    monkeypatch.setattr(imagescan, "POLL", 0)
+
+    async def gateway(ws):
+        await ws.recv()  # hello
+        await ws.send(json.dumps({"type": "welcome"}))
+        while [m["kind"] for m in seen].count("images") < 1:
+            seen.append(json.loads(await ws.recv()))
+        await asyncio.sleep(0.2)  # the first scan is over: it is not scanned again on its own
+        await ws.send(json.dumps({"type": "scan"}))
+        while [m["kind"] for m in seen].count("images") < 2:
+            seen.append(json.loads(await ws.recv()))
+        await ws.close()
+
+    server = await websockets.serve(gateway, "127.0.0.1", 0)
+    url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    agent = Agent(url, "kb_x", kube=Cluster(log_of(TRIVY)), interval=3600)
+    async with websockets.connect(url, additional_headers={"Authorization": "Bearer kb_x"}) as ws:
+        await asyncio.wait_for(agent.session(ws), 10)
+    server.close()
+    assert [m["kind"] for m in seen].count("images") == 2
+
+
 async def test_no_job_is_started_when_the_user_switched_the_scan_off(monkeypatch):
     monkeypatch.setenv("KAJI_IMAGE_SCAN", "0")
     kube = Cluster(log_of(TRIVY))

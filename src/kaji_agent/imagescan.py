@@ -98,7 +98,8 @@ def _text(value, size):
 
 
 def parse(log_text):
-    """``(os, total, findings)`` from the Job's log, or raise ``ValueError`` with why there is no report. ``findings`` are worst first and at most ``MAX_FINDINGS``."""
+    """``(os, total, findings, counts)`` from the Job's log, or raise ``ValueError`` with why there is no report. ``findings`` are worst first and at most ``MAX_FINDINGS``;
+    ``counts`` is how many there are of each severity, all of them."""
     if MARKER not in log_text:
         lines = [ln for ln in log_text.strip().splitlines() if ln.strip()]
         raise ValueError(_text(lines[-1], 300) if lines else "Trivy printed nothing")
@@ -145,9 +146,10 @@ def counts_of(findings):
 
 
 def report_of(data):
-    """``(os, total, findings)`` of Trivy's JSON report (a dict): the OS it recognised, how many findings there are, and the first ``MAX_FINDINGS``, worst first."""
+    """``(os, total, findings, counts)`` of Trivy's JSON report (a dict): the OS it recognised, how many findings there are, the first ``MAX_FINDINGS``, worst first, and the
+    number of each severity among all of them."""
     os_name, findings = findings_of(data)
-    return os_name, len(findings), findings[:MAX_FINDINGS]
+    return os_name, len(findings), findings[:MAX_FINDINGS], counts_of(findings)
 
 
 PULL_FAILURES = ("ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull")  # the pod cannot start: ErrImagePull alone is the first try, it may still work
@@ -169,6 +171,7 @@ def _result(image, digest, **fields):
         "scanned_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "os": "",
         "total": 0,
+        "counts": {},
         "findings": [],
         "error": "",
         **fields,
@@ -202,10 +205,10 @@ def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repos
         if pods:
             text = kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods/{pods[0]['metadata']['name']}/log", raw=True) or ""
         try:
-            os_name, total, findings = parse(text)
+            os_name, total, findings, counts = parse(text)
         except ValueError as err:
             return _result(image, digest, error=_text(str(err), 300))
-        return _result(image, digest, os=os_name, total=total, findings=findings)
+        return _result(image, digest, os=os_name, total=total, counts=counts, findings=findings)
     except OSError as err:
         return _result(image, digest, error=_text(f"could not read the scan: {err}", 300))
     finally:
