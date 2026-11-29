@@ -109,12 +109,21 @@ def _text(value, size):
     return " ".join(value.split())[:size] if isinstance(value, str) else ""
 
 
+def why_not(log_text):
+    """Why Trivy printed no report: the registry's refusal when there is one, else the last line of its output without markup (a registry's error page is HTML, and its last line is ``</body></html>``)."""
+    text = re.sub(r"<[^>]*>", " ", log_text)
+    for status, what in (("401", "needs a login"), ("403", "refused the pull")):
+        if f"unexpected status code {status}" in text:
+            return f"the registry {what} ({status}): the image needs pull credentials the scan does not have"
+    lines = [ln for ln in text.strip().splitlines() if ln.strip()]
+    return _text(lines[-1], 300) if lines else "Trivy printed nothing"
+
+
 def rows_of(log_text):
     """``(os, findings)`` from the Job's log: every finding, one for each CVE in each package (``findings_of``), or raise ``ValueError`` with why there is no report. The report is
     what ``TEMPLATE`` prints, a JSON line each; a line that is not one (the end of a log that was cut at ``LOG_LIMIT``) is left out. A report with no lines is a scan that found nothing."""
     if MARKER not in log_text:
-        lines = [ln for ln in log_text.strip().splitlines() if ln.strip()]
-        raise ValueError(_text(lines[-1], 300) if lines else "Trivy printed nothing")
+        raise ValueError(why_not(log_text))
     os_name, found, understood, other = "", [], False, False
     for line in log_text.split(MARKER, 1)[1].splitlines():
         try:

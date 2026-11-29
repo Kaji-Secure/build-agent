@@ -319,3 +319,13 @@ def test_the_database_repository_reaches_the_scan(monkeypatch):
     imagescan.scan(kube, "a:1", DIGEST, "t:1", [], "registry.corp/db:2", sleep=lambda s: None)
     # the Job was made with it, and removed
     assert kube.calls[0][0] == "POST" and not kube.jobs
+
+
+def test_a_registry_that_wants_a_login_is_said_so_not_shown_as_the_end_of_its_html_page():
+    log = (
+        "FATAL\tFatal error\trun error: remote error: GET https://r.example/v2/x/manifests/1: "
+        "unexpected status code 401 Unauthorized: <html><body><h1>401 Unauthorized</h1>\n"
+        "You need a valid user and password.\n</body></html>\n"
+    )
+    with pytest.raises(ValueError, match=r"needs a login \(401\)"):
+        imagescan.rows_of(log)
