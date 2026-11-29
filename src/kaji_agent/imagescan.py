@@ -178,15 +178,14 @@ def _result(image, digest, **fields):
     }
 
 
-def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repository="", deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep):
-    """The scan of one image as a dict (``image``, ``digest``, ``scanned_at``, ``os``, ``total``, ``findings``, ``error``). ``error`` says why the image was not scanned; the findings
-    are then empty, which is not "clean". Blocking: the agent calls it in a thread."""
+def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep):
+    """Run a Trivy Job and read what it printed: ``(log text, "")``, or ``("", why it did not run)``. The Job is removed either way. Blocking: the agent calls it in a thread."""
     base = f"/apis/batch/v1/namespaces/{kube.namespace}/jobs"
-    name = job_name(digest)
+    name = job["metadata"]["name"]
     try:
-        kube.request("POST", base, scan_job(kube, image, digest, trivy_image, list(pull_secrets), db_repository))
+        kube.request("POST", base, job)
     except OSError as err:
-        return _result(image, digest, error=_text(f"could not start the scan: {err}", 300))
+        return "", _text(f"could not start the scan: {err}", 300)
     try:
         end = now() + deadline + 60
         status = {}
@@ -196,26 +195,35 @@ def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repos
                 break
             for pod in (kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods?labelSelector=job-name%3D{name}") or {}).get("items", []):
                 if why := pull_failure(pod):  # no Trivy, so no scan: say so now, not after the deadline
-                    return _result(image, digest, error=_text(f"the cluster could not pull the Trivy image {trivy_image}: {why}", 300))
+                    return "", _text(f"the cluster could not pull the Trivy image {trivy_image}: {why}", 300)
             sleep(poll)
         else:
-            return _result(image, digest, error="the scan did not end in time")
+            return "", "the scan did not end in time"
         pods = (kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods?labelSelector=job-name%3D{name}") or {}).get("items", [])
         text = ""
         if pods:
             text = kube.request("GET", f"/api/v1/namespaces/{kube.namespace}/pods/{pods[0]['metadata']['name']}/log", raw=True) or ""
-        try:
-            os_name, total, findings, counts = parse(text)
-        except ValueError as err:
-            return _result(image, digest, error=_text(str(err), 300))
-        return _result(image, digest, os=os_name, total=total, counts=counts, findings=findings)
+        return text, ""
     except OSError as err:
-        return _result(image, digest, error=_text(f"could not read the scan: {err}", 300))
+        return "", _text(f"could not read the scan: {err}", 300)
     finally:
         try:
             kube.request("DELETE", f"{base}/{name}?propagationPolicy=Background")
         except OSError:
             pass
+
+
+def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repository="", deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep):
+    """The scan of one image as a dict (``image``, ``digest``, ``scanned_at``, ``os``, ``total``, ``findings``, ``error``). ``error`` says why the image was not scanned; the findings
+    are then empty, which is not "clean". Blocking: the agent calls it in a thread."""
+    text, error = run_job(kube, scan_job(kube, image, digest, trivy_image, list(pull_secrets), db_repository), trivy_image, deadline, poll, now, sleep)
+    if error:
+        return _result(image, digest, error=error)
+    try:
+        os_name, total, findings, counts = parse(text)
+    except ValueError as err:
+        return _result(image, digest, error=_text(str(err), 300))
+    return _result(image, digest, os=os_name, total=total, counts=counts, findings=findings)
 
 
 def pending(images, done, now=time.monotonic):

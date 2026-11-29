@@ -14,7 +14,7 @@ import time
 
 import websockets
 
-from . import clusterinfo, hostinfo, hostscan, imagescan, nodeprobe, papaudit, sysinfo
+from . import clusterinfo, hostinfo, hostscan, imagescan, nodeprobe, nodescan, papaudit, sysinfo
 from .kube import KubeError
 from .sysinfo import schedulable  # noqa: F401  (what a node can take: see there)
 from .runner import Runner
@@ -100,6 +100,9 @@ class Agent:
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
         self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
         self.scanning = False
+        self.node_scans = os.environ.get("KAJI_NODE_SCAN", "0") == "1"  # the chart's nodeScan.enabled: a Trivy Job on each node, with its root mounted read-only (nodescan.py); off unless asked for
+        self.node_scanned = {}  # node -> (when, whether it worked, its OS image and kernel then)
+        self.node_scanning = False
         self.host_scans = os.environ.get("KAJI_HOST_SCAN", "1") != "0"  # a host agent scans its own packages with Trivy (hostscan.py); 0 never does
         self.host_scanned = None  # (when, whether it worked) of the last scan of this host
         self.pap_audits = os.environ.get("KAJI_PAP_AUDIT", "1") != "0"  # a host agent runs the console's pap (audit+) when the plan includes it (papaudit.py); 0 never does
@@ -168,6 +171,10 @@ class Agent:
                     self.scanning = True
                     running.add(task := asyncio.create_task(scan_images(found.get("images") or [])))  # a scan takes minutes: the timer goes on meanwhile
                     task.add_done_callback(running.discard)
+                if self.node_scans and not self.node_scanning:
+                    self.node_scanning = True
+                    running.add(task := asyncio.create_task(scan_nodes(found.get("nodes") or [])))
+                    task.add_done_callback(running.discard)
             elif not self.cluster_warned:
                 self.cluster_warned = True
                 log.info("the cluster is not reported: the agent may not list nodes and pods (clusterReport in the chart)")
@@ -195,11 +202,39 @@ class Agent:
                 log.warning("could not scan the images: %s", err)
             finally:
                 self.scanning = False
-                if self.rescan:
-                    self.rescan = False
-                    self.scanned.clear()
-                    running.add(again := asyncio.create_task(cluster_report()))
-                    again.add_done_callback(running.discard)
+                scan_again()
+
+        async def scan_nodes(nodes):  # the nodes that were not scanned lately (or were patched): a Trivy Job on each (nodescan.py), the findings sent as each one ends
+            try:
+                wanted = nodescan.pending(nodes, self.node_scanned)
+                if not wanted:
+                    return
+                secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
+                slots = asyncio.Semaphore(nodescan.PARALLEL)
+                signatures = {n.get("name"): nodescan.signature(n) for n in nodes}
+
+                async def one(name):
+                    async with slots:
+                        result = await asyncio.to_thread(nodescan.scan, self.kube, name, self.trivy_image, secrets, self.trivy_db)
+                    self.node_scanned[name] = (time.monotonic(), not result["error"], signatures[name])
+                    if result["error"]:
+                        log.warning("could not scan node %s: %s", name, result["error"])
+                    await send({"type": "report", "kind": "nodes", "report": {"nodes": [result]}})
+
+                await asyncio.gather(*(one(n) for n in wanted))
+            except (KubeError, OSError) as err:  # the next report tries again
+                log.warning("could not scan the nodes: %s", err)
+            finally:
+                self.node_scanning = False
+                scan_again()
+
+        def scan_again():  # the console asked for everything again while a scan ran: once none is running, from scratch
+            if self.rescan and not self.scanning and not self.node_scanning:
+                self.rescan = False
+                self.scanned.clear()
+                self.node_scanned.clear()
+                running.add(again := asyncio.create_task(cluster_report()))
+                again.add_done_callback(running.discard)
 
         async def every():
             while True:
@@ -229,10 +264,11 @@ class Agent:
                 ):  # asked for, from the console: everything, now
                     await report()
                 elif msg.get("type") == "scan" and self.role == "builder":  # the console's Scan images now: every image again, not only those not scanned in a day
-                    if self.scanning:
+                    if self.scanning or self.node_scanning:
                         self.rescan = True
                     else:
                         self.scanned.clear()
+                        self.node_scanned.clear()
                         running.add(task := asyncio.create_task(cluster_report()))
                         task.add_done_callback(running.discard)
                 elif msg.get("type") == "cancel":  # the task is dropped: take its Job away (a Job that is gone is fine)

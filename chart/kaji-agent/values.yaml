@@ -32,6 +32,13 @@ clusterReport: true
 # The agent also scans the images that run in the cluster for known vulnerabilities (the console's Clusters page): a short Trivy Job per image, in the release's namespace,
 # that downloads Trivy's database and the image, and whose findings (not the image) the agent sends to the console. It needs the cluster report (clusterReport) and
 # outgoing HTTPS to the image's registry and to ghcr.io (Trivy's database). An image that needs credentials is shown as not scanned. enabled: false never starts a Job.
+# The agent can also scan the cluster's nodes (their installed operating system packages) with Trivy: a short Job on each node, with the node's root mounted READ-ONLY at /host, as
+# an ordinary user with no capabilities; only the findings are sent. A hostPath volume is refused by the default pod security level, so the release's namespace must allow it:
+#   kubectl label namespace <the release's namespace> pod-security.kubernetes.io/enforce=privileged --overwrite
+# Off unless you turn it on. A node whose Job is refused is shown as not scanned, never as clean.
+nodeScan:
+  enabled: false
+
 imageScan:
   enabled: true
   # Where Trivy comes from, for an organization that keeps it in its own repositories. Each one left empty is the public one.

@@ -34,6 +34,9 @@ spec:
             {{- if not .Values.imageScan.enabled }}
             - {name: KAJI_IMAGE_SCAN, value: "0"}
             {{- end }}
+            {{- if .Values.nodeScan.enabled }}
+            - {name: KAJI_NODE_SCAN, value: "1"}
+            {{- end }}
             {{- if .Values.imageScan.image }}
             - {name: KAJI_TRIVY_IMAGE, value: {{ .Values.imageScan.image | quote }}}
             {{- end }}
