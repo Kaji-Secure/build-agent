@@ -109,10 +109,9 @@ def _text(value, size):
     return " ".join(value.split())[:size] if isinstance(value, str) else ""
 
 
-def parse(log_text):
-    """``(os, total, findings, counts)`` from the Job's log, or raise ``ValueError`` with why there is no report. ``findings`` are worst first and at most ``MAX_FINDINGS``;
-    ``counts`` is how many there are of each severity, all of them. The report is what ``TEMPLATE`` prints, a JSON line each; a line that is not one (the end of a log that was cut
-    at ``LOG_LIMIT``) is left out. A report with no lines is a scan that found nothing."""
+def rows_of(log_text):
+    """``(os, findings)`` from the Job's log: every finding, one for each CVE in each package (``findings_of``), or raise ``ValueError`` with why there is no report. The report is
+    what ``TEMPLATE`` prints, a JSON line each; a line that is not one (the end of a log that was cut at ``LOG_LIMIT``) is left out. A report with no lines is a scan that found nothing."""
     if MARKER not in log_text:
         lines = [ln for ln in log_text.strip().splitlines() if ln.strip()]
         raise ValueError(_text(lines[-1], 300) if lines else "Trivy printed nothing")
@@ -143,7 +142,43 @@ def parse(log_text):
             os_name = named.group(1) if named else ""
     if other and not understood:
         raise ValueError("Trivy's report is not JSON lines")
-    return report_of({"Metadata": {"OS": {"Family": os_name}}, "Results": [{"Vulnerabilities": found}]})
+    return findings_of({"Metadata": {"OS": {"Family": os_name}}, "Results": [{"Vulnerabilities": found}]})
+
+
+def group(findings):
+    """One finding for each CVE, worst first: the same CVE is in every package built from one source (five kernel packages are five findings of each kernel CVE), so counting them
+    all says five times what is wrong. The worst severity of the packages is kept, the first package is named with how many more there are, and the fix is the first one given."""
+    by = {}
+    for f in findings:
+        g = by.get(f["cve"])
+        if g is None:
+            by[f["cve"]] = {**f, "packages": {f["package"]}}
+            continue
+        g["packages"].add(f["package"])
+        if RANK[f["severity"]] < RANK[g["severity"]]:
+            g["severity"] = f["severity"]
+        if not g["fixed"] and f["fixed"]:
+            g["fixed"] = f["fixed"]
+    out = []
+    for g in by.values():
+        more = len(g.pop("packages")) - 1
+        if more:
+            g["package"] = _text(f"{g['package']} and {more} more", 200)
+        out.append(g)
+    return sorted(out, key=lambda f: (RANK[f["severity"]], f["package"], f["cve"]))
+
+
+def summarise(findings):
+    """``(total, findings, counts, fixable)`` of the CVEs in ``findings`` (``group``): how many there are, the first ``MAX_FINDINGS`` worst first, how many of each severity, and
+    how many of them have a version that fixes them."""
+    grouped = group(findings)
+    return len(grouped), grouped[:MAX_FINDINGS], counts_of(grouped), sum(1 for f in grouped if f["fixed"])
+
+
+def parse(log_text):
+    """``(os, total, findings, counts, fixable)`` of the CVEs in the Job's log (``rows_of``, ``summarise``), or raise ``ValueError`` with why there is no report."""
+    os_name, found = rows_of(log_text)
+    return (os_name, *summarise(found))
 
 
 def findings_of(data, keep_unknown=False):
@@ -181,13 +216,6 @@ def counts_of(findings):
     return counts
 
 
-def report_of(data):
-    """``(os, total, findings, counts)`` of Trivy's JSON report (a dict): the OS it recognised, how many findings there are, the first ``MAX_FINDINGS``, worst first, and the
-    number of each severity among all of them."""
-    os_name, findings = findings_of(data)
-    return os_name, len(findings), findings[:MAX_FINDINGS], counts_of(findings)
-
-
 PULL_FAILURES = ("ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull")  # the pod cannot start: ErrImagePull alone is the first try, it may still work
 
 
@@ -208,6 +236,7 @@ def _result(image, digest, **fields):
         "os": "",
         "total": 0,
         "counts": {},
+        "fixable": 0,
         "findings": [],
         "error": "",
         **fields,
@@ -269,10 +298,10 @@ def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repos
     if error:
         return _result(image, digest, error=error)
     try:
-        os_name, total, findings, counts = parse(text)
+        os_name, total, findings, counts, fixable = parse(text)
     except ValueError as err:
         return _result(image, digest, error=_text(str(err), 300))
-    return _result(image, digest, os=os_name, total=total, counts=counts, findings=findings)
+    return _result(image, digest, os=os_name, total=total, counts=counts, fixable=fixable, findings=findings)
 
 
 def pending(images, done, now=time.monotonic):

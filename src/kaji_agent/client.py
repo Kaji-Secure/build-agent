@@ -212,10 +212,13 @@ class Agent:
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
                 slots = asyncio.Semaphore(nodescan.PARALLEL)
                 signatures = {n.get("name"): nodescan.signature(n) for n in nodes}
+                kernels = {n.get("name"): n.get("kernel") or "" for n in nodes}
 
                 async def one(name):
                     async with slots:
-                        result = await asyncio.to_thread(nodescan.scan, self.kube, name, self.trivy_image, secrets, self.trivy_db)
+                        result = await asyncio.to_thread(
+                            nodescan.scan, self.kube, name, self.trivy_image, secrets, self.trivy_db, kernel=kernels[name]
+                        )
                     self.node_scanned[name] = (time.monotonic(), not result["error"], signatures[name])
                     if result["error"]:
                         log.warning("could not scan node %s: %s", name, result["error"])

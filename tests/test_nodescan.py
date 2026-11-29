@@ -98,3 +98,61 @@ async def test_no_node_is_scanned_unless_it_was_asked_for(monkeypatch):
 async def test_the_console_asking_for_a_scan_scans_the_nodes_again_too(monkeypatch):
     seen, _, agent = await session(monkeypatch, True, messages=[{"type": "scan"}], want=8)
     assert len([m for m in seen if m["kind"] == "nodes"]) == 2
+
+
+def vuln(cve, package, severity="HIGH", fixed="", installed="1"):
+    return {"VulnerabilityID": cve, "PkgName": package, "InstalledVersion": installed, "FixedVersion": fixed, "Severity": severity, "Title": cve}
+
+
+def report_of(*vulns):
+    return {"Metadata": {"OS": {"Family": "ubuntu", "Name": "24.04"}}, "Results": [{"Class": "os-pkgs", "Vulnerabilities": list(vulns)}]}
+
+
+def test_a_cve_in_several_packages_is_one_finding_with_the_worst_severity_and_a_fix_if_any():
+    log = log_of(
+        report_of(
+            vuln("CVE-2024-1", "linux-modules-6.8.0-147-generic", "MEDIUM"),
+            vuln("CVE-2024-1", "linux-headers-6.8.0-147", "HIGH", fixed="6.8.0-151"),
+            vuln("CVE-2024-1", "linux-tools-6.8.0-147", "LOW"),
+            vuln("CVE-2024-2", "libc6", "LOW"),
+        )
+    )
+    os_name, total, findings, counts, fixable = imagescan.parse(log)
+    assert (os_name, total, fixable) == ("ubuntu 24.04", 2, 1) and counts == {"high": 1, "normal": 0, "low": 1, "unknown": 0}
+    first = findings[0]
+    assert first["cve"] == "CVE-2024-1" and first["severity"] == "high" and first["fixed"] == "6.8.0-151"
+    assert first["package"].endswith(" and 2 more") and findings[1]["package"] == "libc6"
+
+
+def test_the_kernels_are_told_by_the_version_in_the_package_name():
+    assert nodescan.running_kernel("6.8.0-147-generic") == "6.8.0-147" and nodescan.running_kernel("") == "" and nodescan.running_kernel("rolling") == ""
+    for package, want in (
+        ("linux-headers-6.8.0-147", "6.8.0-147"),
+        ("linux-modules-6.8.0-147-generic", "6.8.0-147"),
+        ("linux-image-unsigned-6.8.0-151-generic", "6.8.0-151"),
+        ("linux-libc-dev", ""),
+        ("linux-tools-common", ""),
+        ("libc6", ""),
+    ):
+        assert nodescan.kernel_of(package) == want
+
+
+def test_the_cves_of_another_installed_kernel_are_apart_from_those_of_the_node():
+    log = log_of(
+        report_of(
+            vuln("CVE-2024-1", "linux-modules-6.8.0-147-generic"),
+            vuln("CVE-2024-1", "linux-headers-6.8.0-147"),
+            vuln("CVE-2024-2", "linux-modules-6.8.0-147-generic", "MEDIUM", fixed="6.8.0-151"),
+            vuln("CVE-2024-2", "linux-modules-6.8.0-151-generic", "MEDIUM"),
+            vuln("CVE-2024-3", "linux-headers-6.8.0-151", "LOW"),
+            vuln("CVE-2024-4", "linux-libc-dev", "HIGH"),
+            vuln("CVE-2024-5", "libc6", "LOW"),
+        )
+    )
+    got = nodescan.scan(Kube(log), "w1", sleep=lambda s: None, kernel="6.8.0-147-generic")
+    assert got["total"] == 4 and got["counts"]["high"] == 2 and got["counts"]["normal"] == 1 and got["counts"]["low"] == 1  # CVE-2024-1, 2, 4, 5
+    assert got["fixable"] == 1
+    assert got["other_kernels"] == {"6.8.0-151": {"total": 2, "counts": {"high": 0, "normal": 1, "low": 1, "unknown": 0}}}
+    assert not any("6.8.0-151" in f["package"] for f in got["findings"])
+    whole = nodescan.scan(Kube(log), "w1", sleep=lambda s: None)  # a kernel that is not said: nothing is set apart
+    assert whole["other_kernels"] == {} and whole["total"] == 5
