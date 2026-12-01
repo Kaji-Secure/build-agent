@@ -34,7 +34,7 @@ SKIP = (  # what is not the node's own packages: other filesystems, and the stor
 COMMAND = [
     "sh",
     "-c",
-    "trivy rootfs --quiet --no-progress --scanners vuln --pkg-types os --skip-dirs "
+    "trivy rootfs --no-progress --scanners vuln --pkg-types os --skip-dirs "
     + ",".join(f"/host/{d}" for d in SKIP)
     + f" --format template --template '{imagescan.TEMPLATE}' --output /tmp/report.json /host >&2 && echo {imagescan.MARKER} && cat /tmp/report.json",
 ]

@@ -47,7 +47,7 @@ TEMPLATE = (
 COMMAND = [
     "sh",
     "-c",
-    f"trivy image --quiet --no-progress --scanners vuln --format template --template '{TEMPLATE}' --output /tmp/report.json \"$1\" >&2"
+    f"trivy image --no-progress --scanners vuln --format template --template '{TEMPLATE}' --output /tmp/report.json \"$1\" >&2"
     f" && echo {MARKER} && cat /tmp/report.json",
     "trivy",
 ]
