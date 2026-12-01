@@ -21,7 +21,7 @@ tolerations: []
 # CPUs, so it is divided by the threads per core), and without one the biggest node of the cluster.
 cpus: ""
 
-# What this agent does: builder (runs your builds; the only role built so far), host or cluster. It must be what its token was made for in the
+# What this agent does: builder (runs your builds), cluster (runs your builds and reports the cluster: what the console tells you to install with this chart) or host. It must be what its token was made for in the
 # console (Organization > Agents), or the gateway refuses it.
 role: builder
 

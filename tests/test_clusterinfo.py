@@ -183,6 +183,14 @@ async def test_a_builder_reports_its_cluster_when_it_is_welcomed():
     assert message["report"]["images"][0]["image"] == "a:1"
 
 
+async def test_a_cluster_agent_reports_its_cluster_like_a_builder():
+    kube = FakeKube(nodes=[node("w1")], pods=[pod("a", None, [("a:1", "")])])
+    (message,) = await run_session([{"type": "welcome"}], kube, role="cluster")
+    assert (
+        message["kind"] == "cluster" and message["report"]["nodes"][0]["name"] == "w1"
+    )
+
+
 async def test_a_builder_reports_its_cluster_again_when_the_console_asks():
     kube = FakeKube(nodes=[node("w1")], pods=[pod("a", None, [("a:1", "")])])
     got = await run_session([{"type": "welcome"}, {"type": "inspect"}], kube, wanted=2)

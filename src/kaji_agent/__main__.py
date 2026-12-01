@@ -4,7 +4,7 @@ import logging
 import os
 
 from . import enroll, tls
-from .client import BUILT, REPORT_EVERY, ROLES, Agent
+from .client import BUILDS, REPORT_EVERY, ROLES, Agent
 from .kube import Kube
 from .version import agent_version
 
@@ -38,8 +38,6 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     tls.use_system_certificates()  # before any connection: the enrollment is the first
-    if args.role not in BUILT:
-        parser.error(f"the {args.role} role is not built yet: this version runs {', '.join(BUILT)}")
     directory = enroll.state_dir()
     args.token = args.token or enroll.saved_token(directory)  # a host that enrolled before has its own token
     if not args.token and args.enroll_token:
@@ -59,10 +57,10 @@ def main():
         parser.error("the report interval is at least 60 seconds")
     kube = (
         Kube.in_cluster()
-        if args.role == "builder" and os.environ.get("KUBERNETES_SERVICE_HOST")
+        if args.role in BUILDS and os.environ.get("KUBERNETES_SERVICE_HOST")
         else None
     )
-    if not kube and args.role == "builder":
+    if not kube and args.role in BUILDS:
         logging.warning("not running in a Kubernetes cluster: tasks are acknowledged, not run")
     asyncio.run(Agent(args.url, args.token, kube, args.role, args.interval).run())
 

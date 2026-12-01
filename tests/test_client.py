@@ -134,18 +134,6 @@ def test_the_agent_says_its_role_in_its_hello():
     assert seen == ["cluster"]
 
 
-def test_a_role_that_is_not_built_yet_stops_the_agent_with_a_message(monkeypatch, capsys):
-    import pytest
-    from kaji_agent import __main__ as entry
-
-    monkeypatch.setattr(
-        "sys.argv", ["kaji-agent", "--token", "kb_x", "--role", "cluster"]
-    )
-    with pytest.raises(SystemExit):
-        entry.main()
-    assert "the cluster role is not built yet" in capsys.readouterr().err
-
-
 def test_a_host_agent_needs_no_cluster_and_a_report_interval_under_a_minute_is_refused(
     monkeypatch, capsys
 ):

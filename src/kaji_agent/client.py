@@ -64,10 +64,10 @@ def cluster_capacity(kube):
 
 
 ROLES = ("builder", "host", "cluster")  # what an agent does; the gateway holds it to the role its token was made for
-BUILT = (
+BUILDS = (
     "builder",
-    "host",
-)  # the roles this version can run (cluster: ROADMAP 11 in the kaji repository)
+    "cluster",
+)  # the roles that run tasks and report their cluster: a cluster agent is a builder that the console knows by that name
 REPORT_EVERY = 6 * 3600  # seconds between a host's reports; KAJI_REPORT_INTERVAL
 
 
@@ -115,9 +115,7 @@ class Agent:
         async def send(message):
             await ws.send(json.dumps(message))
 
-        runner = (
-            Runner(self.kube, send) if self.kube and self.role == "builder" else None
-        )
+        runner = Runner(self.kube, send) if self.kube and self.role in BUILDS else None
 
         async def scan_host():  # then its vulnerabilities, if it is due: Trivy, fetched if the host has none (hostscan.py); it takes minutes, so not in the report's way
             try:
@@ -159,7 +157,7 @@ class Agent:
                 task.add_done_callback(running.discard)
 
         async def cluster_report():  # a builder in a cluster also says what the cluster is: its nodes' OS and the images that run in it (clusterinfo.py)
-            if not (self.kube and self.role == "builder" and self.cluster_reports):
+            if not (self.kube and self.role in BUILDS and self.cluster_reports):
                 return
             try:
                 found = await asyncio.to_thread(clusterinfo.report, self.kube)
@@ -273,7 +271,9 @@ class Agent:
                     msg.get("type") == "inspect" and self.role == "host"
                 ):  # asked for, from the console: everything, now
                     await report()
-                elif msg.get("type") == "scan" and self.role == "builder":  # the console's Scan images now: every image again, not only those not scanned in a day
+                elif (
+                    msg.get("type") == "scan" and self.role in BUILDS
+                ):  # the console's Scan images now: every image again, not only those not scanned in a day
                     if self.scanning or self.node_scanning:
                         self.rescan = True
                     else:
@@ -306,7 +306,7 @@ class Agent:
                     self.pap_offer = papaudit.check_offer(msg.get("pap")) if self.role == "host" else None
                     if runner:
                         running.update(await runner.resume())
-                    if self.role in ("host", "builder") and reporting is None:
+                    if self.role in ("host", *BUILDS) and reporting is None:
                         reporting = asyncio.create_task(
                             every()
                         )  # at once, then on the timer
