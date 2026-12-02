@@ -461,3 +461,128 @@ def test_a_scan_with_a_login_mounts_it_and_the_secret_is_owned_by_the_job():
     secret = next(b for b in kube.posted if b["kind"] == "Secret")
     assert secret["metadata"]["ownerReferences"][0]["name"] == name
     assert imagescan.scan_job(kube, "a:1", DIGEST, "t", [])["spec"]["template"]["spec"]["volumes"] == [{"name": "tmp", "emptyDir": {}}]
+
+
+SETTINGS = {
+    "resources": {
+        "requests": {"ephemeral-storage": "2Gi"},
+        "limits": {"memory": "4Gi", "ephemeral-storage": "6Gi"},
+    },
+    "nodeSelector": {"disk": "scratch"},
+    "tolerations": [
+        {
+            "key": "dedicated",
+            "operator": "Equal",
+            "value": "scans",
+            "effect": "NoSchedule",
+        }
+    ],
+    "affinity": {
+        "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}
+        }
+    },
+    "priorityClassName": "low",
+    "tmp": {"medium": "Memory", "sizeLimit": "3Gi"},
+}
+
+
+def test_the_scan_job_gets_what_the_user_asked_of_its_pod():
+    pod = imagescan.scan_job(Kube(), "a:1", DIGEST, "t:1", [], settings=SETTINGS)[
+        "spec"
+    ]["template"]["spec"]
+    container = pod["containers"][0]
+    # theirs over ours, one by one: what they did not name stays
+    assert container["resources"] == {
+        "requests": {"cpu": "100m", "memory": "256Mi", "ephemeral-storage": "2Gi"},
+        "limits": {"memory": "4Gi", "ephemeral-storage": "6Gi"},
+    }
+    assert (
+        pod["nodeSelector"] == {"disk": "scratch"}
+        and pod["tolerations"][0]["key"] == "dedicated"
+        and "nodeAffinity" in pod["affinity"]
+    )
+    assert pod["priorityClassName"] == "low"
+    assert next(v for v in pod["volumes"] if v["name"] == "tmp")["emptyDir"] == {
+        "medium": "Memory",
+        "sizeLimit": "3Gi",
+    }
+
+
+def test_without_settings_the_scan_job_is_as_it_was():
+    pod = imagescan.scan_job(Kube(), "a:1", DIGEST, "t:1", [])["spec"]["template"][
+        "spec"
+    ]
+    assert pod["containers"][0]["resources"] == {
+        "requests": {"cpu": "100m", "memory": "256Mi"},
+        "limits": {"memory": "2Gi"},
+    }
+    assert not {"nodeSelector", "tolerations", "affinity", "priorityClassName"} & set(
+        pod
+    )
+    assert next(v for v in pod["volumes"] if v["name"] == "tmp")["emptyDir"] == {}
+
+
+def test_a_node_scan_runs_on_its_node_whatever_the_user_says_of_where_jobs_run():
+    from kaji_agent import nodescan
+
+    pod = nodescan.scan_job(Kube(), "w1", "t:1", [], settings=SETTINGS)["spec"][
+        "template"
+    ]["spec"]
+    assert (
+        pod["nodeName"] == "w1"
+        and pod["tolerations"] == [{"operator": "Exists"}]
+        and "nodeSelector" not in pod
+        and "affinity" not in pod
+    )
+    assert (
+        pod["priorityClassName"] == "low"
+        and pod["containers"][0]["resources"]["limits"]["ephemeral-storage"] == "6Gi"
+    )
+
+
+def test_the_settings_of_the_jobs_come_from_json_and_a_mistake_never_stops_a_scan(
+    caplog,
+):
+    good = json.dumps(
+        {**SETTINGS, "parallel": 1, "nodeSelector": {}, "priorityClassName": ""}
+    )
+    found = imagescan.job_settings({"KAJI_SCAN_JOB": good})
+    assert (
+        "nodeSelector" not in found
+        and "priorityClassName" not in found
+        and found["parallel"] == 1
+        and found["tmp"]["medium"] == "Memory"
+    )
+    assert (
+        imagescan.job_settings({})
+        == imagescan.job_settings({"KAJI_SCAN_JOB": " "})
+        == {}
+    )
+    assert (
+        imagescan.job_settings({"KAJI_SCAN_JOB": "{nope"}) == {}
+        and imagescan.job_settings({"KAJI_SCAN_JOB": "[1]"}) == {}
+    )
+    wrong = {
+        "KAJI_SCAN_JOB": json.dumps(
+            {
+                "tolerations": {"a": 1},
+                "parallel": True,
+                "hostNetwork": True,
+                "resources": {"limits": {"memory": "1Gi"}},
+            }
+        )
+    }
+    assert imagescan.job_settings(wrong) == {
+        "resources": {"limits": {"memory": "1Gi"}}
+    }  # the rest is left out, and the log says so
+    assert "hostNetwork" in caplog.text
+    assert imagescan.job_settings({"KAJI_SCAN_JOB": json.dumps({"parallel": 0})}) == {}
+
+
+def test_the_user_may_ask_for_fewer_jobs_at_a_time():
+    assert (
+        imagescan.parallel({"parallel": 1}, 2) == 1
+        and imagescan.parallel({}, 2) == 2
+        and imagescan.parallel(None, 1) == 1
+    )

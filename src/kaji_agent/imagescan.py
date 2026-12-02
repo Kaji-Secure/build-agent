@@ -70,46 +70,168 @@ def reference(image, digest):
     return f"{name}@{digest}"
 
 
-def scan_job(kube, image, digest, trivy_image, pull_secrets, db_repository="", login=False):
+JOB_SETTINGS = {
+    "resources": dict,
+    "nodeSelector": dict,
+    "tolerations": list,
+    "affinity": dict,
+    "priorityClassName": str,
+    "tmp": dict,
+    "parallel": int,
+}  # what the user may ask of the pods of the scan Jobs (the chart's imageScan.job), and the type each is
+
+
+def job_settings(environ=os.environ):
+    """What the user asked of the pods of the scan Jobs: ``KAJI_SCAN_JOB``, a JSON object (the chart's ``imageScan.job``) of ``JOB_SETTINGS``. A setting that is empty, of another type or not
+    known is left out, and the log says so: a mistake in it never stops a scan."""
+    raw = setting("KAJI_SCAN_JOB", environ)
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        log.warning("KAJI_SCAN_JOB is not a JSON object: the Jobs get no settings")
+        return {}
+    found = {}
+    for key, value in data.items():
+        kind = JOB_SETTINGS.get(key)
+        if kind is None or isinstance(value, bool) or not isinstance(value, kind):
+            log.warning(
+                "KAJI_SCAN_JOB: %s is not a setting of the scan Jobs, or has the wrong type: left out",
+                key,
+            )
+        elif value or key == "parallel":
+            found[key] = value
+    if found.get("parallel", 1) < 1:
+        found.pop("parallel")
+    return found
+
+
+def parallel(settings, default):
+    """How many Jobs may run at a time: the user's number, else ``default``."""
+    return (settings or {}).get("parallel") or default
+
+
+def with_settings(job, settings, pinned=False):
+    """``job`` (a scan Job) with what the user asked for: ``resources`` over the defaults, one by one (a request or limit of theirs replaces ours, the rest stays), where the Job may run
+    (``nodeSelector``, ``tolerations``, ``affinity``; not for a ``pinned`` Job, which names its node and must tolerate whatever is on it), ``priorityClassName`` and what ``/tmp``
+    is made of (``tmp``: ``medium`` ``Memory`` keeps Trivy's cache out of the node's disk, ``sizeLimit`` caps it)."""
+    settings = settings or {}
+    pod = job["spec"]["template"]["spec"]
+    container = pod["containers"][0]
+    for part in ("requests", "limits"):
+        if isinstance(settings.get("resources", {}).get(part), dict):
+            container["resources"][part] = {
+                **container["resources"].get(part, {}),
+                **settings["resources"][part],
+            }
+    if settings.get("priorityClassName"):
+        pod["priorityClassName"] = settings["priorityClassName"]
+    if not pinned:
+        for key in ("nodeSelector", "tolerations", "affinity"):
+            if settings.get(key):
+                pod[key] = settings[key]
+    tmp = settings.get("tmp") or {}
+    volume = next(v for v in pod["volumes"] if v["name"] == "tmp")
+    volume["emptyDir"] = {k: tmp[k] for k in ("medium", "sizeLimit") if tmp.get(k)}
+    return job
+
+
+def scan_job(
+    kube,
+    image,
+    digest,
+    trivy_image,
+    pull_secrets,
+    db_repository="",
+    login=False,
+    settings=None,
+):
     labels = {LABEL: "scan"}
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {"name": job_name(digest), "namespace": kube.namespace, "labels": labels},
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": DEADLINE,
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": labels},
-                "spec": {
-                    "restartPolicy": "Never",
-                    "imagePullSecrets": pull_secrets,
-                    "volumes": [{"name": "tmp", "emptyDir": {}}]
-                    + ([{"name": "login", "secret": {"secretName": job_name(digest)}}] if login else []),
-                    "containers": [
-                        {
-                            "name": "trivy",
-                            "image": trivy_image,
-                            "command": COMMAND + [reference(image, digest)],
-                            "env": [{"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}]
-                            + ([{"name": "TRIVY_DB_REPOSITORY", "value": db_repository}] if db_repository else [])
-                            + ([{"name": "DOCKER_CONFIG", "value": "/login"}] if login else []),
-                            "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}]
-                            + ([{"name": "login", "mountPath": "/login", "readOnly": True}] if login else []),
-                            "resources": {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}},
-                            "securityContext": {
-                                "runAsUser": 65534,
-                                "runAsNonRoot": True,
-                                "allowPrivilegeEscalation": False,
-                                "capabilities": {"drop": ["ALL"]},
-                            },
-                        }
-                    ],
+    return with_settings(
+        {
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "metadata": {
+                "name": job_name(digest),
+                "namespace": kube.namespace,
+                "labels": labels,
+            },
+            "spec": {
+                "backoffLimit": 0,
+                "activeDeadlineSeconds": DEADLINE,
+                "ttlSecondsAfterFinished": 300,
+                "template": {
+                    "metadata": {"labels": labels},
+                    "spec": {
+                        "restartPolicy": "Never",
+                        "imagePullSecrets": pull_secrets,
+                        "volumes": [{"name": "tmp", "emptyDir": {}}]
+                        + (
+                            [
+                                {
+                                    "name": "login",
+                                    "secret": {"secretName": job_name(digest)},
+                                }
+                            ]
+                            if login
+                            else []
+                        ),
+                        "containers": [
+                            {
+                                "name": "trivy",
+                                "image": trivy_image,
+                                "command": COMMAND + [reference(image, digest)],
+                                "env": [
+                                    {"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}
+                                ]
+                                + (
+                                    [
+                                        {
+                                            "name": "TRIVY_DB_REPOSITORY",
+                                            "value": db_repository,
+                                        }
+                                    ]
+                                    if db_repository
+                                    else []
+                                )
+                                + (
+                                    [{"name": "DOCKER_CONFIG", "value": "/login"}]
+                                    if login
+                                    else []
+                                ),
+                                "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}]
+                                + (
+                                    [
+                                        {
+                                            "name": "login",
+                                            "mountPath": "/login",
+                                            "readOnly": True,
+                                        }
+                                    ]
+                                    if login
+                                    else []
+                                ),
+                                "resources": {
+                                    "requests": {"cpu": "100m", "memory": "256Mi"},
+                                    "limits": {"memory": "2Gi"},
+                                },
+                                "securityContext": {
+                                    "runAsUser": 65534,
+                                    "runAsNonRoot": True,
+                                    "allowPrivilegeEscalation": False,
+                                    "capabilities": {"drop": ["ALL"]},
+                                },
+                            }
+                        ],
+                    },
                 },
             },
         },
-    }
+        settings,
+    )
 
 
 def _text(value, size):
@@ -352,10 +474,41 @@ def run_job(kube, job, trivy_image, deadline=DEADLINE, poll=POLL, now=time.monot
             pass
 
 
-def scan(kube, image, digest, trivy_image=TRIVY_IMAGE, pull_secrets=(), db_repository="", deadline=DEADLINE, poll=POLL, now=time.monotonic, sleep=time.sleep, login=None):
+def scan(
+    kube,
+    image,
+    digest,
+    trivy_image=TRIVY_IMAGE,
+    pull_secrets=(),
+    db_repository="",
+    deadline=DEADLINE,
+    poll=POLL,
+    now=time.monotonic,
+    sleep=time.sleep,
+    login=None,
+    settings=None,
+):
     """The scan of one image as a dict (``image``, ``digest``, ``scanned_at``, ``os``, ``total``, ``findings``, ``error``). ``error`` says why the image was not scanned; the findings
     are then empty, which is not "clean". Blocking: the agent calls it in a thread."""
-    text, error = run_job(kube, scan_job(kube, image, digest, trivy_image, list(pull_secrets), db_repository, bool(login)), trivy_image, deadline, poll, now, sleep, login)
+    text, error = run_job(
+        kube,
+        scan_job(
+            kube,
+            image,
+            digest,
+            trivy_image,
+            list(pull_secrets),
+            db_repository,
+            bool(login),
+            settings,
+        ),
+        trivy_image,
+        deadline,
+        poll,
+        now,
+        sleep,
+        login,
+    )
     if error:
         return _result(image, digest, error=error)
     try:

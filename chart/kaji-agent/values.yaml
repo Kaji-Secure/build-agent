@@ -45,6 +45,18 @@ imageScan:
   # Trivy Operator's does), and gives each scan Job only the entries of the image's registry, in a Secret that the Job owns and that goes with it. false: such an image is shown
   # as not scanned (the registry wants a login).
   pullSecrets: false
+  # The pods of the Trivy Jobs (image scans and, when nodeScan is on, node scans). A scan downloads Trivy's database and unpacks the image's layers into /tmp, which is the node's DISK by default:
+  # on a node that also runs a database, that is felt. What you can do about it: keep the Jobs off that node (nodeSelector, affinity, tolerations: not for node scans, which run on the node they scan),
+  # give them a low priority, ask for less at a time (parallel; image scans default to 2 at a time, node scans to 1), or keep /tmp in memory (tmp.medium: Memory; then raise limits.memory to fit the
+  # cache and the layers) or cap it (tmp.sizeLimit). Each key left empty is not set. resources is merged over the Job's own: requests cpu 100m, memory 256Mi and limits memory 2Gi.
+  job:
+    resources: {}           # for example {requests: {ephemeral-storage: 2Gi}, limits: {cpu: "1", memory: 4Gi, ephemeral-storage: 6Gi}}
+    nodeSelector: {}        # for example {kubernetes.io/hostname: worker-3}
+    tolerations: []         # for example [{key: dedicated, operator: Equal, value: scans, effect: NoSchedule}]
+    affinity: {}            # for example a nodeAffinity with NotIn on the hostname of the node that runs your database
+    priorityClassName: ""
+    parallel: 0             # Jobs at a time; 0: the agent's own (2 for images, 1 for nodes)
+    tmp: {medium: "", sizeLimit: ""}
   # Where Trivy comes from, for an organization that keeps it in its own repositories. Each one left empty is the public one.
   image: ""         # the Trivy image the Jobs run; empty: ghcr.io/aquasecurity/trivy (the version this agent was tested with). The namespace needs a pull secret for it (see below). For example registry.corp.example/security/trivy:0.58.1
   dbRepository: ""  # Trivy's vulnerability database as an OCI repository; empty: ghcr.io/aquasecurity/trivy-db:2. For example registry.corp.example/security/trivy-db:2

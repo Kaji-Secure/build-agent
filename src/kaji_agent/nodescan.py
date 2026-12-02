@@ -44,48 +44,80 @@ def job_name(node):
     return "kaji-node-" + hashlib.sha1(node.encode()).hexdigest()[:10]
 
 
-def scan_job(kube, node, trivy_image, pull_secrets, db_repository=""):
+def scan_job(kube, node, trivy_image, pull_secrets, db_repository="", settings=None):
     labels = {imagescan.LABEL: "node-scan"}
-    return {
-        "apiVersion": "batch/v1",
-        "kind": "Job",
-        "metadata": {"name": job_name(node), "namespace": kube.namespace, "labels": labels},
-        "spec": {
-            "backoffLimit": 0,
-            "activeDeadlineSeconds": DEADLINE,
-            "ttlSecondsAfterFinished": 300,
-            "template": {
-                "metadata": {"labels": labels},
-                "spec": {
-                    "restartPolicy": "Never",
-                    "nodeName": node,
-                    "tolerations": [{"operator": "Exists"}],
-                    "imagePullSecrets": pull_secrets,
-                    "volumes": [{"name": "tmp", "emptyDir": {}}, {"name": "host", "hostPath": {"path": "/", "type": "Directory"}}],
-                    "containers": [
-                        {
-                            "name": "trivy",
-                            "image": trivy_image,
-                            "command": COMMAND,
-                            "env": [{"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}]
-                            + ([{"name": "TRIVY_DB_REPOSITORY", "value": db_repository}] if db_repository else []),
-                            "volumeMounts": [
-                                {"name": "tmp", "mountPath": "/tmp"},
-                                {"name": "host", "mountPath": "/host", "readOnly": True},
-                            ],
-                            "resources": {"requests": {"cpu": "100m", "memory": "256Mi"}, "limits": {"memory": "2Gi"}},
-                            "securityContext": {
-                                "runAsUser": 65534,
-                                "runAsNonRoot": True,
-                                "allowPrivilegeEscalation": False,
-                                "capabilities": {"drop": ["ALL"]},
+    return imagescan.with_settings(
+        {
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "metadata": {
+                "name": job_name(node),
+                "namespace": kube.namespace,
+                "labels": labels,
+            },
+            "spec": {
+                "backoffLimit": 0,
+                "activeDeadlineSeconds": DEADLINE,
+                "ttlSecondsAfterFinished": 300,
+                "template": {
+                    "metadata": {"labels": labels},
+                    "spec": {
+                        "restartPolicy": "Never",
+                        "nodeName": node,
+                        "tolerations": [{"operator": "Exists"}],
+                        "imagePullSecrets": pull_secrets,
+                        "volumes": [
+                            {"name": "tmp", "emptyDir": {}},
+                            {
+                                "name": "host",
+                                "hostPath": {"path": "/", "type": "Directory"},
                             },
-                        }
-                    ],
+                        ],
+                        "containers": [
+                            {
+                                "name": "trivy",
+                                "image": trivy_image,
+                                "command": COMMAND,
+                                "env": [
+                                    {"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}
+                                ]
+                                + (
+                                    [
+                                        {
+                                            "name": "TRIVY_DB_REPOSITORY",
+                                            "value": db_repository,
+                                        }
+                                    ]
+                                    if db_repository
+                                    else []
+                                ),
+                                "volumeMounts": [
+                                    {"name": "tmp", "mountPath": "/tmp"},
+                                    {
+                                        "name": "host",
+                                        "mountPath": "/host",
+                                        "readOnly": True,
+                                    },
+                                ],
+                                "resources": {
+                                    "requests": {"cpu": "100m", "memory": "256Mi"},
+                                    "limits": {"memory": "2Gi"},
+                                },
+                                "securityContext": {
+                                    "runAsUser": 65534,
+                                    "runAsNonRoot": True,
+                                    "allowPrivilegeEscalation": False,
+                                    "capabilities": {"drop": ["ALL"]},
+                                },
+                            }
+                        ],
+                    },
                 },
             },
         },
-    }
+        settings,
+        pinned=True,
+    )
 
 
 RUNNING = re.compile(r"^(\d+\.\d+\.\d+-\d+)")  # the node's kernel as Kubernetes says it: 6.8.0-147-generic
@@ -124,14 +156,34 @@ def _result(node, **fields):
     }
 
 
-def scan(kube, node, trivy_image=imagescan.TRIVY_IMAGE, pull_secrets=(), db_repository="", deadline=DEADLINE, poll=imagescan.POLL, now=time.monotonic, sleep=time.sleep, kernel=""):
+def scan(
+    kube,
+    node,
+    trivy_image=imagescan.TRIVY_IMAGE,
+    pull_secrets=(),
+    db_repository="",
+    deadline=DEADLINE,
+    poll=imagescan.POLL,
+    now=time.monotonic,
+    sleep=time.sleep,
+    kernel="",
+    settings=None,
+):
     """The scan of one node as a dict (``node``, ``scanned_at``, ``os``, ``total``, ``counts``, ``fixable``, ``other_kernels``, ``findings``, ``error``). ``error`` says why it was not
     scanned (a Job the cluster refused, for one: a ``hostPath`` needs a privileged namespace); the findings are then empty, which is not "clean". Blocking: the agent calls it in a thread.
 
     The findings are the **CVEs** of what the node runs (``imagescan.group``: a kernel CVE is in five kernel packages and is one finding). ``kernel`` is the node's running kernel
     (``6.8.0-147-generic``): the packages of **another installed kernel** (``linux-modules-6.8.0-151-generic``) are not run, so their CVEs are not counted with the node's; they are
     summed up apart, by version, in ``other_kernels``: ``{"6.8.0-151": {"total": 757, "counts": {...}}}``."""
-    text, error = imagescan.run_job(kube, scan_job(kube, node, trivy_image, list(pull_secrets), db_repository), trivy_image, deadline, poll, now, sleep)
+    text, error = imagescan.run_job(
+        kube,
+        scan_job(kube, node, trivy_image, list(pull_secrets), db_repository, settings),
+        trivy_image,
+        deadline,
+        poll,
+        now,
+        sleep,
+    )
     if error:
         return _result(node, error=error)
     try:

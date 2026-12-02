@@ -96,6 +96,7 @@ class Agent:
         self.cluster_warned = False
         self.image_scans = os.environ.get("KAJI_IMAGE_SCAN", "1") != "0"  # the chart's imageScan: false never starts a Trivy Job
         self.trivy_image = imagescan.trivy_image()  # an internal registry's, or the public one when KAJI_TRIVY_IMAGE is not set
+        self.scan_settings = imagescan.job_settings()  # what the user asked of the pods of the scan Jobs: resources, where they run, what /tmp is, how many at a time
         self.trivy_db = imagescan.setting("KAJI_TRIVY_DB_REPOSITORY")  # an internal mirror of Trivy's database; empty: the public one
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
         self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
@@ -185,7 +186,9 @@ class Agent:
                 if not wanted:
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
-                slots = asyncio.Semaphore(imagescan.PARALLEL)
+                slots = asyncio.Semaphore(
+                    imagescan.parallel(self.scan_settings, imagescan.PARALLEL)
+                )
                 refs = {e.get("digest"): e.get("pull_secrets") for e in images}
 
                 async def one(image, digest):
@@ -203,7 +206,15 @@ class Agent:
                             else None
                         )
                         result = await asyncio.to_thread(
-                            imagescan.scan, self.kube, image, digest, self.trivy_image, secrets, self.trivy_db, login=login
+                            imagescan.scan,
+                            self.kube,
+                            image,
+                            digest,
+                            self.trivy_image,
+                            secrets,
+                            self.trivy_db,
+                            login=login,
+                            settings=self.scan_settings,
                         )
                     self.scanned[digest] = (time.monotonic(), not result["error"])
                     result["error"] += imagescan.login_hint(
@@ -229,14 +240,23 @@ class Agent:
                 if not wanted:
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
-                slots = asyncio.Semaphore(nodescan.PARALLEL)
+                slots = asyncio.Semaphore(
+                    imagescan.parallel(self.scan_settings, nodescan.PARALLEL)
+                )
                 signatures = {n.get("name"): nodescan.signature(n) for n in nodes}
                 kernels = {n.get("name"): n.get("kernel") or "" for n in nodes}
 
                 async def one(name):
                     async with slots:
                         result = await asyncio.to_thread(
-                            nodescan.scan, self.kube, name, self.trivy_image, secrets, self.trivy_db, kernel=kernels[name]
+                            nodescan.scan,
+                            self.kube,
+                            name,
+                            self.trivy_image,
+                            secrets,
+                            self.trivy_db,
+                            kernel=kernels[name],
+                            settings=self.scan_settings,
                         )
                     self.node_scanned[name] = (time.monotonic(), not result["error"], signatures[name])
                     if result["error"]:
