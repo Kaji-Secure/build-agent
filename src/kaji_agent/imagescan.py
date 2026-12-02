@@ -139,6 +139,23 @@ def with_settings(job, settings, pinned=False):
     return job
 
 
+def trivy_server(environ=os.environ):
+    """The address of the Trivy server the scans ask (``KAJI_TRIVY_SERVER``, set by the chart's ``imageScan.server``), or ``""``: each Job then fetches the database itself."""
+    return setting("KAJI_TRIVY_SERVER", environ)
+
+
+def trivy_env(db_repository="", server=""):
+    """The environment of a scan Job's container. With a server the Job needs no database: Trivy reads ``TRIVY_SERVER`` and asks it (``TRIVY_DB_REPOSITORY`` is then of no use)."""
+    env = [{"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}]
+    if server:
+        return env + [{"name": "TRIVY_SERVER", "value": server}]
+    return env + (
+        [{"name": "TRIVY_DB_REPOSITORY", "value": db_repository}]
+        if db_repository
+        else []
+    )
+
+
 def scan_job(
     kube,
     image,
@@ -148,6 +165,7 @@ def scan_job(
     db_repository="",
     login=False,
     settings=None,
+    server="",
 ):
     labels = {LABEL: "scan"}
     return with_settings(
@@ -184,19 +202,7 @@ def scan_job(
                                 "name": "trivy",
                                 "image": trivy_image,
                                 "command": COMMAND + [reference(image, digest)],
-                                "env": [
-                                    {"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}
-                                ]
-                                + (
-                                    [
-                                        {
-                                            "name": "TRIVY_DB_REPOSITORY",
-                                            "value": db_repository,
-                                        }
-                                    ]
-                                    if db_repository
-                                    else []
-                                )
+                                "env": trivy_env(db_repository, server)
                                 + (
                                     [{"name": "DOCKER_CONFIG", "value": "/login"}]
                                     if login
@@ -487,6 +493,7 @@ def scan(
     sleep=time.sleep,
     login=None,
     settings=None,
+    server="",
 ):
     """The scan of one image as a dict (``image``, ``digest``, ``scanned_at``, ``os``, ``total``, ``findings``, ``error``). ``error`` says why the image was not scanned; the findings
     are then empty, which is not "clean". Blocking: the agent calls it in a thread."""
@@ -501,6 +508,7 @@ def scan(
             db_repository,
             bool(login),
             settings,
+            server,
         ),
         trivy_image,
         deadline,

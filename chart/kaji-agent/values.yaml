@@ -57,6 +57,23 @@ imageScan:
     priorityClassName: ""
     parallel: 0             # Jobs at a time; 0: the agent's own (2 for images, 1 for nodes)
     tmp: {medium: "", sizeLimit: ""}
+  # One Trivy SERVER for all the scans (as Trivy Operator does): it downloads the vulnerability database once and keeps it up to date (every hour it looks for a newer one), and the scan
+  # Jobs ask it, so none of them downloads the database (about half a gigabyte unpacked) into its own /tmp: that, repeated for every image, is most of what a scan writes to a node's disk.
+  # It is one small pod in the release's namespace, reachable only inside the cluster (a Service, no authentication: a NetworkPolicy may close it to the namespace). It needs the outgoing
+  # HTTPS the Jobs needed for the database, once. Where it runs is up to you, as for the Jobs (nodeSelector, tolerations, affinity). Off: each Job fetches the database itself.
+  server:
+    enabled: false
+    image: ""               # empty: imageScan.image, else the agent's own (ghcr.io/aquasecurity/trivy, the version it was tested with)
+    persistence:            # keep the database over a restart of the pod: it is then not fetched again
+      enabled: false
+      size: 2Gi
+      storageClass: ""
+    cacheLimit: ""          # without persistence: the size limit of the pod's cache, for example 2Gi
+    resources: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 1Gi}}
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    priorityClassName: ""
   # Where Trivy comes from, for an organization that keeps it in its own repositories. Each one left empty is the public one.
   image: ""         # the Trivy image the Jobs run; empty: ghcr.io/aquasecurity/trivy (the version this agent was tested with). The namespace needs a pull secret for it (see below). For example registry.corp.example/security/trivy:0.58.1
   dbRepository: ""  # Trivy's vulnerability database as an OCI repository; empty: ghcr.io/aquasecurity/trivy-db:2. For example registry.corp.example/security/trivy-db:2

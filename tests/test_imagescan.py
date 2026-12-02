@@ -586,3 +586,38 @@ def test_the_user_may_ask_for_fewer_jobs_at_a_time():
         and imagescan.parallel({}, 2) == 2
         and imagescan.parallel(None, 1) == 1
     )
+
+
+def test_with_a_trivy_server_the_jobs_ask_it_and_fetch_no_database():
+    from kaji_agent import nodescan
+
+    server = "http://kaji-agent-trivy.kaji-agent.svc:4954"
+    assert (
+        imagescan.trivy_server({"KAJI_TRIVY_SERVER": f" {server} "}) == server
+        and imagescan.trivy_server({}) == ""
+    )
+    for job in (
+        imagescan.scan_job(
+            Kube(), "a:1", DIGEST, "t:1", [], "registry.corp/db:2", server=server
+        ),
+        nodescan.scan_job(Kube(), "w1", "t:1", [], "registry.corp/db:2", server=server),
+    ):
+        env = {
+            e["name"]: e["value"]
+            for e in job["spec"]["template"]["spec"]["containers"][0]["env"]
+        }
+        assert (
+            env["TRIVY_SERVER"] == server and "TRIVY_DB_REPOSITORY" not in env
+        )  # the server has the database, so a repository for it is of no use here
+
+
+def test_without_a_trivy_server_the_jobs_fetch_the_database_as_before():
+    env = {
+        e["name"]: e["value"]
+        for e in imagescan.scan_job(
+            Kube(), "a:1", DIGEST, "t:1", [], "registry.corp/db:2"
+        )["spec"]["template"]["spec"]["containers"][0]["env"]
+    }
+    assert (
+        "TRIVY_SERVER" not in env and env["TRIVY_DB_REPOSITORY"] == "registry.corp/db:2"
+    )

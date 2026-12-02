@@ -44,7 +44,9 @@ def job_name(node):
     return "kaji-node-" + hashlib.sha1(node.encode()).hexdigest()[:10]
 
 
-def scan_job(kube, node, trivy_image, pull_secrets, db_repository="", settings=None):
+def scan_job(
+    kube, node, trivy_image, pull_secrets, db_repository="", settings=None, server=""
+):
     labels = {imagescan.LABEL: "node-scan"}
     return imagescan.with_settings(
         {
@@ -78,19 +80,7 @@ def scan_job(kube, node, trivy_image, pull_secrets, db_repository="", settings=N
                                 "name": "trivy",
                                 "image": trivy_image,
                                 "command": COMMAND,
-                                "env": [
-                                    {"name": "TRIVY_CACHE_DIR", "value": "/tmp/trivy"}
-                                ]
-                                + (
-                                    [
-                                        {
-                                            "name": "TRIVY_DB_REPOSITORY",
-                                            "value": db_repository,
-                                        }
-                                    ]
-                                    if db_repository
-                                    else []
-                                ),
+                                "env": imagescan.trivy_env(db_repository, server),
                                 "volumeMounts": [
                                     {"name": "tmp", "mountPath": "/tmp"},
                                     {
@@ -168,6 +158,7 @@ def scan(
     sleep=time.sleep,
     kernel="",
     settings=None,
+    server="",
 ):
     """The scan of one node as a dict (``node``, ``scanned_at``, ``os``, ``total``, ``counts``, ``fixable``, ``other_kernels``, ``findings``, ``error``). ``error`` says why it was not
     scanned (a Job the cluster refused, for one: a ``hostPath`` needs a privileged namespace); the findings are then empty, which is not "clean". Blocking: the agent calls it in a thread.
@@ -177,7 +168,9 @@ def scan(
     summed up apart, by version, in ``other_kernels``: ``{"6.8.0-151": {"total": 757, "counts": {...}}}``."""
     text, error = imagescan.run_job(
         kube,
-        scan_job(kube, node, trivy_image, list(pull_secrets), db_repository, settings),
+        scan_job(
+            kube, node, trivy_image, list(pull_secrets), db_repository, settings, server
+        ),
         trivy_image,
         deadline,
         poll,

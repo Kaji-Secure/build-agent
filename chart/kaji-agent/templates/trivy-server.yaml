@@ -1,0 +1,78 @@
+{{- if and .Values.imageScan.enabled .Values.imageScan.server.enabled }}
+{{- $server := .Values.imageScan.server }}
+# One Trivy server that holds the vulnerability database for all the scan Jobs (imageScan.server): they ask it instead of each downloading the database to their own /tmp.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: {{ .Release.Name }}-trivy, namespace: {{ .Release.Namespace }}}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}   # the database is one writer's: a second pod would download its own
+  selector:
+    matchLabels: {app: {{ .Release.Name }}-trivy}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}-trivy}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $server.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with $server.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $server.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $server.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {runAsUser: 65534, runAsNonRoot: true, fsGroup: 65534}
+      containers:
+        - name: trivy
+          image: {{ $server.image | default (.Values.imageScan.image | default "ghcr.io/aquasecurity/trivy:0.76.2") }}   # the agent's own default: keep them the same version
+          args: [server, --listen, "0.0.0.0:4954", --no-progress]
+          env:
+            - {name: TRIVY_CACHE_DIR, value: /cache}
+            {{- if .Values.imageScan.dbRepository }}
+            - {name: TRIVY_DB_REPOSITORY, value: {{ .Values.imageScan.dbRepository | quote }}}
+            {{- end }}
+          ports: [{name: trivy, containerPort: 4954}]
+          # the server listens only once it has the database (minutes the first time): not ready, and not killed, until then
+          startupProbe: {httpGet: {path: /healthz, port: trivy}, periodSeconds: 10, failureThreshold: 180}
+          readinessProbe: {httpGet: {path: /healthz, port: trivy}, periodSeconds: 15}
+          resources: {{ toYaml $server.resources | nindent 12 }}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
+          volumeMounts:
+            - {name: cache, mountPath: /cache}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: cache
+          {{- if $server.persistence.enabled }}
+          persistentVolumeClaim: {claimName: {{ .Release.Name }}-trivy}
+          {{- else }}
+          emptyDir: {{ if $server.cacheLimit }}{sizeLimit: {{ $server.cacheLimit | quote }}}{{ else }}{}{{ end }}
+          {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: {{ .Release.Name }}-trivy, namespace: {{ .Release.Namespace }}}
+spec:
+  selector: {app: {{ .Release.Name }}-trivy}
+  ports: [{name: trivy, port: 4954, targetPort: trivy}]
+{{- if $server.persistence.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: {{ .Release.Name }}-trivy, namespace: {{ .Release.Namespace }}}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $server.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources: {requests: {storage: {{ $server.persistence.size | quote }}}}
+{{- end }}
+{{- end }}

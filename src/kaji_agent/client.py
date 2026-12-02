@@ -97,6 +97,7 @@ class Agent:
         self.image_scans = os.environ.get("KAJI_IMAGE_SCAN", "1") != "0"  # the chart's imageScan: false never starts a Trivy Job
         self.trivy_image = imagescan.trivy_image()  # an internal registry's, or the public one when KAJI_TRIVY_IMAGE is not set
         self.scan_settings = imagescan.job_settings()  # what the user asked of the pods of the scan Jobs: resources, where they run, what /tmp is, how many at a time
+        self.trivy_server = imagescan.trivy_server()  # the chart's imageScan.server: the scans ask it, and none fetches the database
         self.trivy_db = imagescan.setting("KAJI_TRIVY_DB_REPOSITORY")  # an internal mirror of Trivy's database; empty: the public one
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
         self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
@@ -215,6 +216,7 @@ class Agent:
                             self.trivy_db,
                             login=login,
                             settings=self.scan_settings,
+                            server=self.trivy_server,
                         )
                     self.scanned[digest] = (time.monotonic(), not result["error"])
                     result["error"] += imagescan.login_hint(
@@ -257,6 +259,7 @@ class Agent:
                             self.trivy_db,
                             kernel=kernels[name],
                             settings=self.scan_settings,
+                            server=self.trivy_server,
                         )
                     self.node_scanned[name] = (time.monotonic(), not result["error"], signatures[name])
                     if result["error"]:

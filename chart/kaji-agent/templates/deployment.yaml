@@ -40,6 +40,9 @@ spec:
             {{- if .Values.imageScan.pullSecrets }}
             - {name: KAJI_PULL_SECRETS, value: "1"}
             {{- end }}
+            {{- if and .Values.imageScan.enabled .Values.imageScan.server.enabled }}
+            - {name: KAJI_TRIVY_SERVER, value: "http://{{ .Release.Name }}-trivy.{{ .Release.Namespace }}.svc:4954"}
+            {{- end }}
             {{- if .Values.imageScan.job }}
             - {name: KAJI_SCAN_JOB, value: {{ .Values.imageScan.job | toJson | quote }}}
             {{- end }}
