@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import time
+import urllib.request
 from datetime import datetime, timezone
 
 from . import nodeprobe
@@ -139,6 +140,20 @@ def with_settings(job, settings, pinned=False):
     return job
 
 
+SERVER_WAIT = 900  # seconds a round of scans waits for the Trivy server to answer (it downloads the database before it listens)
+SERVER_POLL = 10
+SERVER_UNREACHABLE = "the Trivy server of the chart (imageScan.server) could not be reached: it may be starting, it downloads the database first"
+
+
+def server_ready(server, opener=urllib.request.urlopen):
+    """Whether the Trivy server at ``server`` answers its health check."""
+    try:
+        with opener(server.rstrip("/") + "/healthz", timeout=5) as answer:
+            return answer.status == 200
+    except (OSError, ValueError):
+        return False
+
+
 def trivy_server(environ=os.environ):
     """The address of the Trivy server the scans ask (``KAJI_TRIVY_SERVER``, set by the chart's ``imageScan.server``), or ``""``: each Job then fetches the database itself."""
     return setting("KAJI_TRIVY_SERVER", environ)
@@ -257,6 +272,10 @@ def why_not(log_text):
     ):  # a registry says it as a status code (Docker Hub) or in words (ghcr.io)
         if any(w in text for w in words):
             return f"the registry {what} ({status}): {NEEDS_LOGIN}"
+    if (
+        "twirp error" in text and "failed to do request" in text
+    ):  # the client could not reach the server it was told to use
+        return SERVER_UNREACHABLE
     lines = [ln for ln in text.strip().splitlines() if ln.strip()]
     return _text(lines[-1], 300) if lines else "Trivy printed nothing"
 

@@ -181,10 +181,26 @@ class Agent:
                 self.cluster_warned = True
                 log.info("the cluster is not reported: the agent may not list nodes and pods (clusterReport in the chart)")
 
+        async def server_up():  # with a Trivy server: wait for it, it downloads the database before it listens; False when it still does not answer
+            if not self.trivy_server:
+                return True
+            deadline = time.monotonic() + imagescan.SERVER_WAIT
+            while not await asyncio.to_thread(
+                imagescan.server_ready, self.trivy_server
+            ):
+                if time.monotonic() >= deadline:
+                    log.warning(
+                        "the Trivy server %s does not answer: no scan now, the next report tries again",
+                        self.trivy_server,
+                    )
+                    return False
+                await asyncio.sleep(imagescan.SERVER_POLL)
+            return True
+
         async def scan_images(images):  # the images that run and were not scanned lately: a Trivy Job each (imagescan.py), the findings sent as each one ends
             try:
                 wanted = imagescan.pending(images, self.scanned)
-                if not wanted:
+                if not wanted or not await server_up():
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
                 slots = asyncio.Semaphore(
@@ -239,7 +255,7 @@ class Agent:
         async def scan_nodes(nodes):  # the nodes that were not scanned lately (or were patched): a Trivy Job on each (nodescan.py), the findings sent as each one ends
             try:
                 wanted = nodescan.pending(nodes, self.node_scanned)
-                if not wanted:
+                if not wanted or not await server_up():
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
                 slots = asyncio.Semaphore(

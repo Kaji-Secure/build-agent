@@ -621,3 +621,67 @@ def test_without_a_trivy_server_the_jobs_fetch_the_database_as_before():
     assert (
         "TRIVY_SERVER" not in env and env["TRIVY_DB_REPOSITORY"] == "registry.corp/db:2"
     )
+
+
+def test_a_trivy_server_that_does_not_answer_is_not_ready_and_one_that_does_is():
+    class Answer:
+        def __init__(self, status):
+            self.status = status
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    assert imagescan.server_ready(
+        "http://s:4954/",
+        lambda url, timeout: Answer(200)
+        if url == "http://s:4954/healthz"
+        else Answer(404),
+    )
+
+    def refused(url, timeout):
+        raise ConnectionRefusedError()
+
+    assert not imagescan.server_ready("http://s:4954", refused)
+    assert not imagescan.server_ready("http://s:4954", lambda url, timeout: Answer(503))
+
+
+def test_a_client_that_could_not_reach_its_trivy_server_says_so_and_not_the_end_of_a_long_line():
+    log = (
+        "FATAL\tFatal error\trun error: image scan error: scan failed: failed analysis: unable to get missing layers: "
+        'twirp error internal: failed to do request: Post "http://kaji-agent-trivy.kaji-agent.svc:4954/twirp/trivy.cache.v1.Cache/MissingBlobs": dial tcp: connection refused\n'
+    )
+    with pytest.raises(
+        ValueError, match="Trivy server of the chart .* could not be reached"
+    ):
+        imagescan.rows_of(log)
+
+
+async def test_no_scan_is_started_while_the_trivy_server_does_not_answer(monkeypatch):
+    monkeypatch.setattr(imagescan, "SERVER_WAIT", 0)
+    monkeypatch.setattr(imagescan, "SERVER_POLL", 0)
+    monkeypatch.setattr(imagescan, "server_ready", lambda server: False)
+    kube = Cluster(log_of(TRIVY))
+    seen = []
+
+    async def gateway(ws):
+        await ws.recv()
+        await ws.send(json.dumps({"type": "welcome"}))
+        seen.append(json.loads(await ws.recv()))
+        await asyncio.sleep(0.4)
+        await ws.close()
+
+    server = await websockets.serve(gateway, "127.0.0.1", 0)
+    url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    agent = Agent(url, "kb_x", kube=kube, interval=3600)
+    agent.trivy_server = "http://kaji-agent-trivy.kaji-agent.svc:4954"
+    async with websockets.connect(
+        url, additional_headers={"Authorization": "Bearer kb_x"}
+    ) as ws:
+        await asyncio.wait_for(agent.session(ws), 10)
+    server.close()
+    assert (
+        seen[0]["kind"] == "cluster" and not kube.jobs and not agent.scanned
+    )  # not marked: the next report tries again
