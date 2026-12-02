@@ -26,7 +26,10 @@ LABEL = "kaji.dev/probe"  # not the task label: a restarted agent follows the Jo
 MARKER = "KAJI_SCAN_REPORT"
 DEADLINE = 900  # seconds for one image: the first Job on a node downloads the database
 POLL = 5
-SCAN_EVERY = 24 * 3600  # seconds before an image is scanned again: the database changes, the digest does not
+SCAN_EVERY = (
+    7 * 24 * 3600
+)  # seconds before an image (or a node) is scanned again: the database changes, the digest does not
+NEEDS_LOGIN = "the image needs pull credentials the scan does not have"
 RETRY_EVERY = 3600  # seconds before an image that could not be scanned is tried again
 PARALLEL = 2  # Jobs at a time
 MAX_FINDINGS = 500  # per image, worst first
@@ -116,11 +119,30 @@ def _text(value, size):
 def why_not(log_text):
     """Why Trivy printed no report: the registry's refusal when there is one, else the last line of its output without markup (a registry's error page is HTML, and its last line is ``</body></html>``)."""
     text = re.sub(r"<[^>]*>", " ", log_text)
-    for status, what in (("401", "needs a login"), ("403", "refused the pull")):
-        if f"unexpected status code {status}" in text:
-            return f"the registry {what} ({status}): the image needs pull credentials the scan does not have"
+    for status, what, words in (
+        (
+            "401",
+            "needs a login",
+            ("unexpected status code 401", "UNAUTHORIZED", "authentication required"),
+        ),
+        ("403", "refused the pull", ("unexpected status code 403", "DENIED")),
+    ):  # a registry says it as a status code (Docker Hub) or in words (ghcr.io)
+        if any(w in text for w in words):
+            return f"the registry {what} ({status}): {NEEDS_LOGIN}"
     lines = [ln for ln in text.strip().splitlines() if ln.strip()]
     return _text(lines[-1], 300) if lines else "Trivy printed nothing"
+
+
+def login_hint(error, enabled, found):
+    """What to do about a scan that failed for want of a login: ``error`` is the scan's, ``enabled`` whether the agent may read the workloads' pull secrets (the chart's
+    ``imageScan.pullSecrets``) and ``found`` whether one of them had a login for the image's registry. ``""`` for any other error."""
+    if NEEDS_LOGIN not in (error or ""):
+        return ""
+    if not enabled:
+        return " Switch on imageScan.pullSecrets in the agent's chart: the scan then uses the pull secret of the workloads that run the image."
+    if not found:
+        return " None of the pull secrets of the workloads that run it has a login for this registry."
+    return " The login in the pull secret of the workloads was refused: it may have expired, or lack the right to read the image."
 
 
 def rows_of(log_text):

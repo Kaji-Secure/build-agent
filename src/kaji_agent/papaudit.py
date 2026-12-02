@@ -29,7 +29,9 @@ log = logging.getLogger("kaji_agent")
 
 MAX_DOWNLOAD = 100 * 1024 * 1024  # bytes: the pap is a few MB, static
 TIMEOUT = 3600  # seconds for one audit: the first one of a Gentoo host asks the mirror for every package's CPE
-SCAN_EVERY = imagescan.SCAN_EVERY
+SCAN_EVERY = (
+    24 * 3600
+)  # a host is scanned and audited every day (the cluster scans, imagescan.SCAN_EVERY, every week)
 RETRY_EVERY = imagescan.RETRY_EVERY
 MAX_FINDINGS = 2000  # of what pap printed: the console keeps its own number
 SHA256 = re.compile(r"^[0-9a-f]{64}$")

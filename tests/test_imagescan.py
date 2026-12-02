@@ -269,6 +269,38 @@ async def test_the_console_can_ask_for_every_image_again(monkeypatch):
     assert [m["kind"] for m in seen].count("images") == 2
 
 
+async def test_the_console_can_ask_for_one_image_again(monkeypatch):
+    seen = []
+    monkeypatch.setattr(imagescan, "POLL", 0)
+
+    async def gateway(ws):
+        await ws.recv()  # hello
+        await ws.send(json.dumps({"type": "welcome"}))
+        while [m["kind"] for m in seen].count("images") < 1:
+            seen.append(json.loads(await ws.recv()))
+        await asyncio.sleep(0.2)
+        await ws.send(
+            json.dumps({"type": "scan", "digest": OTHER})
+        )  # not an image that runs: nothing to scan
+        await ws.send(json.dumps({"type": "scan", "digest": "not-a-digest"}))
+        await asyncio.sleep(0.3)
+        await ws.send(json.dumps({"type": "scan", "digest": DIGEST}))
+        while [m["kind"] for m in seen].count("images") < 2:
+            seen.append(json.loads(await ws.recv()))
+        await ws.close()
+
+    server = await websockets.serve(gateway, "127.0.0.1", 0)
+    url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+    agent = Agent(url, "kb_x", kube=Cluster(log_of(TRIVY)), interval=3600)
+    async with websockets.connect(
+        url, additional_headers={"Authorization": "Bearer kb_x"}
+    ) as ws:
+        await asyncio.wait_for(agent.session(ws), 10)
+    server.close()
+    scans = [m["report"]["images"][0]["digest"] for m in seen if m["kind"] == "images"]
+    assert scans == [DIGEST, DIGEST]
+
+
 async def test_no_job_is_started_when_the_user_switched_the_scan_off(monkeypatch):
     monkeypatch.setenv("KAJI_IMAGE_SCAN", "0")
     kube = Cluster(log_of(TRIVY))
@@ -330,6 +362,41 @@ def test_a_registry_that_wants_a_login_is_said_so_not_shown_as_the_end_of_its_ht
     )
     with pytest.raises(ValueError, match=r"needs a login \(401\)"):
         imagescan.rows_of(log)
+
+
+def test_ghcr_says_it_in_words_and_that_is_a_login_too():
+    log = (
+        "FATAL\tFatal error\trun error: * remote error: GET https://ghcr.io/token?scope=repository%3Ax%2Fy%3Apull&service=ghcr.io: "
+        "UNAUTHORIZED: authentication required\n"
+    )
+    with pytest.raises(ValueError, match=r"needs a login \(401\)"):
+        imagescan.rows_of(log)
+    with pytest.raises(ValueError, match=r"refused the pull \(403\)"):
+        imagescan.rows_of("FATAL\tDENIED: requested access to the resource is denied\n")
+
+
+def test_a_failed_login_says_what_to_do_about_it():
+    error = f"the registry needs a login (401): {imagescan.NEEDS_LOGIN}"
+    assert "imageScan.pullSecrets" in imagescan.login_hint(
+        error, enabled=False, found=False
+    )
+    assert "None of the pull secrets" in imagescan.login_hint(
+        error, enabled=True, found=False
+    )
+    assert "was refused" in imagescan.login_hint(error, enabled=True, found=True)
+    assert (
+        imagescan.login_hint("the image is gone", False, False) == ""
+        and imagescan.login_hint("", True, True) == ""
+    )
+
+
+def test_the_images_of_a_cluster_are_scanned_every_week_and_the_hosts_every_day():
+    from kaji_agent import hostscan, papaudit
+
+    assert (
+        imagescan.SCAN_EVERY == 7 * 24 * 3600
+        and hostscan.SCAN_EVERY == papaudit.SCAN_EVERY == 24 * 3600
+    )
 
 
 def b64(config):

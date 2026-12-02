@@ -99,6 +99,7 @@ class Agent:
         self.trivy_db = imagescan.setting("KAJI_TRIVY_DB_REPOSITORY")  # an internal mirror of Trivy's database; empty: the public one
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
         self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
+        self.recheck = False  # the console asked for one image while a scan was running: looked at when that scan ends
         self.scanning = False
         self.pull_logins = os.environ.get("KAJI_PULL_SECRETS", "0") == "1"  # the chart's imageScan.pullSecrets: read the pull secrets of the workloads, for images in private registries
         self.node_scans = os.environ.get("KAJI_NODE_SCAN", "0") == "1"  # the chart's nodeScan.enabled: a Trivy Job on each node, with its root mounted read-only (nodescan.py); off unless asked for
@@ -198,6 +199,9 @@ class Agent:
                             imagescan.scan, self.kube, image, digest, self.trivy_image, secrets, self.trivy_db, login=login
                         )
                     self.scanned[digest] = (time.monotonic(), not result["error"])
+                    result["error"] += imagescan.login_hint(
+                        result["error"], self.pull_logins, login is not None
+                    )
                     if result["error"]:
                         log.warning("could not scan %s: %s", image, result["error"])
                     await send({"type": "report", "kind": "images", "report": {"images": [result]}})
@@ -237,10 +241,15 @@ class Agent:
                 scan_again()
 
         def scan_again():  # the console asked for everything again while a scan ran: once none is running, from scratch
-            if self.rescan and not self.scanning and not self.node_scanning:
-                self.rescan = False
-                self.scanned.clear()
-                self.node_scanned.clear()
+            if (
+                (self.rescan or self.recheck)
+                and not self.scanning
+                and not self.node_scanning
+            ):
+                if self.rescan:
+                    self.scanned.clear()
+                    self.node_scanned.clear()
+                self.rescan = self.recheck = False
                 running.add(again := asyncio.create_task(cluster_report()))
                 again.add_done_callback(running.discard)
 
@@ -273,8 +282,18 @@ class Agent:
                     await report()
                 elif (
                     msg.get("type") == "scan" and self.role in BUILDS
-                ):  # the console's Scan images now: every image again, not only those not scanned in a day
-                    if self.scanning or self.node_scanning:
+                ):  # the console's Scan images now: every image again, not only those not scanned in a week; with a digest, that image only
+                    digest = msg.get("digest")
+                    if isinstance(digest, str) and imagescan.DIGEST.match(digest):
+                        self.scanned.pop(
+                            digest, None
+                        )  # due again: the report that follows scans it, with whatever else is due
+                        if self.scanning or self.node_scanning:
+                            self.recheck = True
+                        else:
+                            running.add(task := asyncio.create_task(cluster_report()))
+                            task.add_done_callback(running.discard)
+                    elif self.scanning or self.node_scanning:
                         self.rescan = True
                     else:
                         self.scanned.clear()

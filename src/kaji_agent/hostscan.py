@@ -35,7 +35,9 @@ TRIVY_VERSION = "0.76.2"
 RELEASE = "https://github.com/aquasecurity/trivy/releases/download/v{version}"
 ASSETS = {"x86_64": "Linux-64bit", "aarch64": "Linux-ARM64"}  # platform.machine() -> the release's name for it
 MAX_DOWNLOAD = 200 * 1024 * 1024  # bytes: the archive is about 50 MB
-SCAN_EVERY = imagescan.SCAN_EVERY
+SCAN_EVERY = (
+    24 * 3600
+)  # a host is scanned and audited every day (the cluster scans, imagescan.SCAN_EVERY, every week)
 RETRY_EVERY = imagescan.RETRY_EVERY
 TIMEOUT = 1800  # seconds for one scan: the first one downloads the database
 SKIP_DIRS = "/proc,/sys,/dev,/run,/var/lib/docker,/var/lib/containerd,/var/lib/containers"  # not the host's packages: pseudo files, and the images and layers of containers
