@@ -189,9 +189,16 @@ class Agent:
                 refs = {e.get("digest"): e.get("pull_secrets") for e in images}
 
                 async def one(image, digest):
+                    forbidden = []  # the pull secrets the cluster did not let the agent read
                     async with slots:
                         login = (
-                            await asyncio.to_thread(imagescan.login_for, self.kube, image, refs.get(digest))
+                            await asyncio.to_thread(
+                                imagescan.login_for,
+                                self.kube,
+                                image,
+                                refs.get(digest),
+                                forbidden,
+                            )
                             if self.pull_logins
                             else None
                         )
@@ -200,7 +207,10 @@ class Agent:
                         )
                     self.scanned[digest] = (time.monotonic(), not result["error"])
                     result["error"] += imagescan.login_hint(
-                        result["error"], self.pull_logins, login is not None
+                        result["error"],
+                        self.pull_logins,
+                        login is not None,
+                        bool(forbidden),
                     )
                     if result["error"]:
                         log.warning("could not scan %s: %s", image, result["error"])

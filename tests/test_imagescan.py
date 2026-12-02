@@ -384,6 +384,9 @@ def test_a_failed_login_says_what_to_do_about_it():
         error, enabled=True, found=False
     )
     assert "was refused" in imagescan.login_hint(error, enabled=True, found=True)
+    assert "may not read secrets" in imagescan.login_hint(
+        error, enabled=True, found=False, forbidden=True
+    )
     assert (
         imagescan.login_hint("the image is gone", False, False) == ""
         and imagescan.login_hint("", True, True) == ""
@@ -439,6 +442,10 @@ def test_an_image_gets_only_the_login_of_its_own_registry_from_the_pull_secrets_
     assert json.loads(hub["stringData"]["config.json"]) == {"auths": {"https://index.docker.io/v1/": {"auth": "eDp5"}}}
     assert imagescan.login_for(kube, "ghcr.io/x/y:1", refs) is None
     assert imagescan.login_for(kube, "registry.example.com/a:1", None) is None
+    forbidden = []  # "nope" is not readable (the Secrets double answers 403): the agent says so, it is not a missing login
+    assert imagescan.login_for(
+        kube, "ghcr.io/x/y:1", refs, forbidden
+    ) is None and forbidden == ["nope"]
 
 
 def test_a_scan_with_a_login_mounts_it_and_the_secret_is_owned_by_the_job():

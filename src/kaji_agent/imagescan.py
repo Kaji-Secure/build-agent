@@ -133,13 +133,15 @@ def why_not(log_text):
     return _text(lines[-1], 300) if lines else "Trivy printed nothing"
 
 
-def login_hint(error, enabled, found):
+def login_hint(error, enabled, found, forbidden=False):
     """What to do about a scan that failed for want of a login: ``error`` is the scan's, ``enabled`` whether the agent may read the workloads' pull secrets (the chart's
-    ``imageScan.pullSecrets``) and ``found`` whether one of them had a login for the image's registry. ``""`` for any other error."""
+    ``imageScan.pullSecrets``) and ``found`` whether one of them had a login for the image's registry, and ``forbidden`` whether the cluster refused to let the agent read them. ``""`` for any other error."""
     if NEEDS_LOGIN not in (error or ""):
         return ""
     if not enabled:
         return " Switch on imageScan.pullSecrets in the agent's chart: the scan then uses the pull secret of the workloads that run the image."
+    if forbidden:
+        return " The agent may not read secrets: install the chart with imageScan.pullSecrets=true, which gives it the right (setting KAJI_PULL_SECRETS alone does not)."
     if not found:
         return " None of the pull secrets of the workloads that run it has a login for this registry."
     return " The login in the pull secret of the workloads was refused: it may have expired, or lack the right to read the image."
@@ -406,9 +408,9 @@ def image_registry(image):
     return registry_of(first) if "/" in image and ("." in first or ":" in first or first == "localhost") else "docker.io"
 
 
-def login_for(kube, image, refs):
+def login_for(kube, image, refs, forbidden=None):
     """The Secret (a ``config.json``) with the credentials for the registry of ``image``, from the pull secrets ``refs`` (``{namespace, name}``) of the pods that run it: only the entries for that registry, never the rest. ``None``
-    when none has one or may be read. This is what Trivy Operator does; the agent's RBAC allows it only when the chart says so (``imageScan.pullSecrets``)."""
+    when none has one or may be read (``forbidden``, a list, gets a note for each one the agent's RBAC refused: the chart without ``imageScan.pullSecrets`` has no right to read secrets). This is what Trivy Operator does; the agent's RBAC allows it only when the chart says so (``imageScan.pullSecrets``)."""
     want, found = image_registry(image), {}
     for ref in refs or []:
         try:
@@ -416,7 +418,9 @@ def login_for(kube, image, refs):
             data = secret.get("data") or {}
             raw = data.get(".dockerconfigjson") or data.get(".dockercfg") or ""
             config = json.loads(base64.b64decode(raw)) if raw else {}
-        except (OSError, ValueError):
+        except (OSError, ValueError) as err:
+            if forbidden is not None and getattr(err, "status", None) == 403:
+                forbidden.append(ref.get("name", ""))
             continue
         auths = config.get("auths") if isinstance(config.get("auths"), dict) else config
         for key, entry in (auths or {}).items():
