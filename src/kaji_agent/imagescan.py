@@ -545,8 +545,9 @@ def scan(
     return _result(image, digest, os=os_name, total=total, counts=counts, fixable=fixable, findings=findings)
 
 
-def pending(images, done, now=time.monotonic):
-    """The ``(image, digest)`` that need a scan: the digest is known and valid, and it was not scanned lately (``done``: ``{digest: (when, ok)}``)."""
+def pending(images, done, now=time.monotonic, every=SCAN_EVERY, retry=RETRY_EVERY):
+    """The ``(image, digest)`` that need a scan: the digest is known and valid, and it was not scanned lately (``done``: ``{digest: (when, ok)}``): ``every`` seconds for one that worked,
+    ``retry`` for one that did not."""
     wanted, seen = [], set()
     for entry in images:
         digest = entry.get("digest") or ""
@@ -554,7 +555,7 @@ def pending(images, done, now=time.monotonic):
             continue
         seen.add(digest)
         last = done.get(digest)
-        if last is None or now() - last[0] >= (SCAN_EVERY if last[1] else RETRY_EVERY):
+        if last is None or now() - last[0] >= (every if last[1] else retry):
             wanted.append((entry["image"], digest))
     return wanted
 
@@ -562,6 +563,16 @@ def pending(images, done, now=time.monotonic):
 def setting(name, environ=os.environ):
     """A setting of the agent, stripped; empty when it is unset or blank, which means the public default."""
     return (environ.get(name) or "").strip()
+
+
+def hours(name, default, environ=os.environ):
+    """Seconds from a setting in hours (``KAJI_SCAN_EVERY``, ``KAJI_RETRY_EVERY``; a fraction is fine): ``default`` when it is unset or not a number, and never under 15 minutes, so that a typo
+    cannot make the agent start Jobs all the time."""
+    try:
+        value = float(setting(name, environ))
+    except ValueError:
+        return default
+    return max(900, int(value * 3600)) if value == value and value != float("inf") else default  # not NaN, not infinite
 
 
 def trivy_image(environ=os.environ):

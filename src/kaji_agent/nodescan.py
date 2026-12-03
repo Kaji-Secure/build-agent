@@ -199,7 +199,7 @@ def scan(
     return _result(node, os=os_name, total=total, counts=counts, fixable=fixable, other_kernels=other_kernels, findings=findings)
 
 
-def pending(nodes, done, now=time.monotonic):
+def pending(nodes, done, now=time.monotonic, every=imagescan.SCAN_EVERY, retry=imagescan.RETRY_EVERY):
     """The names of the nodes that need a scan: not scanned yet, scanned as another OS image or kernel, or not scanned lately (``done``: ``{name: (when, ok, signature)}``)."""
     wanted = []
     for node in nodes:
@@ -207,6 +207,6 @@ def pending(nodes, done, now=time.monotonic):
         if not name:
             continue
         last = done.get(name)
-        if last is None or last[2] != signature(node) or now() - last[0] >= (imagescan.SCAN_EVERY if last[1] else imagescan.RETRY_EVERY):
+        if last is None or last[2] != signature(node) or now() - last[0] >= (every if last[1] else retry):
             wanted.append(name)
     return wanted

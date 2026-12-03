@@ -49,6 +49,12 @@ spec:
             {{- if .Values.imageScan.image }}
             - {name: KAJI_TRIVY_IMAGE, value: {{ .Values.imageScan.image | quote }}}
             {{- end }}
+            {{- if .Values.imageScan.every }}
+            - {name: KAJI_SCAN_EVERY, value: {{ .Values.imageScan.every | quote }}}
+            {{- end }}
+            {{- if .Values.imageScan.retryEvery }}
+            - {name: KAJI_RETRY_EVERY, value: {{ .Values.imageScan.retryEvery | quote }}}
+            {{- end }}
             {{- if .Values.imageScan.dbRepository }}
             - {name: KAJI_TRIVY_DB_REPOSITORY, value: {{ .Values.imageScan.dbRepository | quote }}}
             {{- end }}

@@ -685,3 +685,16 @@ async def test_no_scan_is_started_while_the_trivy_server_does_not_answer(monkeyp
     assert (
         seen[0]["kind"] == "cluster" and not kube.jobs and not agent.scanned
     )  # not marked: the next report tries again
+
+
+def test_how_often_an_image_is_scanned_is_set_in_hours_and_never_under_a_quarter_of_an_hour():
+    hours = imagescan.hours
+    assert hours("X", 99, {}) == 99 and hours("X", 99, {"X": " "}) == 99 and hours("X", 99, {"X": "soon"}) == 99
+    assert hours("X", 99, {"X": "24"}) == 86400 and hours("X", 99, {"X": "0.5"}) == 1800
+    assert hours("X", 99, {"X": "0"}) == 900 and hours("X", 99, {"X": "-3"}) == 900
+    assert hours("X", 99, {"X": "nan"}) == 99 and hours("X", 99, {"X": "inf"}) == 99
+    images = [{"image": "a:1", "digest": DIGEST}]
+    done = {DIGEST: (0, True)}
+    assert imagescan.pending(images, done, now=lambda: 7200, every=3600) == [("a:1", DIGEST)]
+    assert imagescan.pending(images, done, now=lambda: 7200, every=86400) == []
+    assert imagescan.pending(images, {DIGEST: (0, False)}, now=lambda: 7200, every=86400, retry=3600) == [("a:1", DIGEST)]

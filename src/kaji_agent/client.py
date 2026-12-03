@@ -99,6 +99,8 @@ class Agent:
         self.scan_settings = imagescan.job_settings()  # what the user asked of the pods of the scan Jobs: resources, where they run, what /tmp is, how many at a time
         self.trivy_server = imagescan.trivy_server()  # the chart's imageScan.server: the scans ask it, and none fetches the database
         self.trivy_db = imagescan.setting("KAJI_TRIVY_DB_REPOSITORY")  # an internal mirror of Trivy's database; empty: the public one
+        self.scan_every = imagescan.hours("KAJI_SCAN_EVERY", imagescan.SCAN_EVERY)  # the chart's imageScan.every: how often an image or a node is scanned again
+        self.retry_every = imagescan.hours("KAJI_RETRY_EVERY", imagescan.RETRY_EVERY)  # imageScan.retryEvery: when a scan that failed is tried again
         self.scanned = {}  # digest -> (when, whether it worked): what was scanned lately, so that the timer does not scan an image again at once
         self.rescan = False  # the console asked for every image again while a scan was running: done when that scan ends
         self.recheck = False  # the console asked for one image while a scan was running: looked at when that scan ends
@@ -199,7 +201,7 @@ class Agent:
 
         async def scan_images(images):  # the images that run and were not scanned lately: a Trivy Job each (imagescan.py), the findings sent as each one ends
             try:
-                wanted = imagescan.pending(images, self.scanned)
+                wanted = imagescan.pending(images, self.scanned, every=self.scan_every, retry=self.retry_every)
                 if not wanted or not await server_up():
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
@@ -254,7 +256,7 @@ class Agent:
 
         async def scan_nodes(nodes):  # the nodes that were not scanned lately (or were patched): a Trivy Job on each (nodescan.py), the findings sent as each one ends
             try:
-                wanted = nodescan.pending(nodes, self.node_scanned)
+                wanted = nodescan.pending(nodes, self.node_scanned, every=self.scan_every, retry=self.retry_every)
                 if not wanted or not await server_up():
                     return
                 secrets = await asyncio.to_thread(imagescan.pull_secrets_of_agent, self.kube)
