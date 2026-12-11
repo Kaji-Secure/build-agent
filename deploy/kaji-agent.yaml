@@ -64,6 +64,6 @@ spec:
         - name: agent
           image: ghcr.io/kaji-secure/kaji-agent:latest
           env:
-            - {name: KAJI_URL, value: "wss://console.kaji.systems/agent/ws"}
+            - {name: KAJI_URL, value: "wss://forge.kaji.systems/agent/ws"}
             - {name: KAJI_TOKEN, valueFrom: {secretKeyRef: {name: kaji-agent, key: token}}}
           resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {memory: 256Mi}}

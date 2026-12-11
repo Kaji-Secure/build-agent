@@ -15,7 +15,10 @@ def main():
         description="Run kaji builds on this node, or report this host to kaji.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {agent_version()}")
-    parser.add_argument("--url", default=os.environ.get("KAJI_URL", "wss://console.kaji.systems/agent/ws"))
+    parser.add_argument(
+        "--url",
+        default=os.environ.get("KAJI_URL", "wss://forge.kaji.systems/agent/ws"),
+    )
     parser.add_argument("--token", default=os.environ.get("KAJI_TOKEN", ""), help="the builder's token (or KAJI_TOKEN)")
     parser.add_argument(
         "--enroll-token",

@@ -45,7 +45,7 @@ def test_the_offer_must_be_well_formed_and_name_the_consoles_own_paths():
 
 
 def test_the_base_is_the_consoles_host_over_plain_https():
-    assert papaudit.base_of("wss://console.kaji.systems/agent/ws") == "https://console.kaji.systems"
+    assert papaudit.base_of("wss://forge.kaji.systems/agent/ws") == "https://forge.kaji.systems"
     assert papaudit.base_of("ws://127.0.0.1:8000/agent/ws") == "http://127.0.0.1:8000"
 
 

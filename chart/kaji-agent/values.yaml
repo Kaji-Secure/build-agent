@@ -1,5 +1,5 @@
 # Where the agent connects to, and what it proves itself with. Make a builder in the console (Organization -> Builders) and keep its token.
-url: wss://console.kaji.systems/agent/ws
+url: wss://forge.kaji.systems/agent/ws
 token: ""            # the builder's token (kb_...): put into a Secret by this chart
 existingSecret: ""   # or the name of a Secret that has it under the key "token"; then token is not used
 

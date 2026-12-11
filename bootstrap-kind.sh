@@ -6,7 +6,7 @@
 set -eu
 name="${1:-kaji-builder}"
 token="${KAJI_TOKEN:?set KAJI_TOKEN to the builder's token}"
-url="${KAJI_URL:-wss://console.kaji.systems/agent/ws}"
+url="${KAJI_URL:-wss://forge.kaji.systems/agent/ws}"
 image="${KAJI_AGENT_IMAGE:-ghcr.io/kaji-secure/kaji-agent}"
 tag="${KAJI_AGENT_TAG:-}"   # empty: the chart's own version
 here="$(cd "$(dirname "$0")" && pwd)"
