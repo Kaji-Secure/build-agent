@@ -312,6 +312,12 @@ class Runner:
             pass
         if failed and term.get("reason") and "message" not in result:
             result["message"] = term["reason"]
+        # when the worker ran: the operator keeps it, for the build's total time (a Job's pod tells it itself)
+        started = term.get("startedAt") or (pod.get("status") or {}).get("startTime")
+        if started:
+            result["startTime"] = started
+        if term.get("finishedAt"):
+            result["finishTime"] = term["finishedAt"]
         return result
 
     async def run(self, uid, payload):

@@ -32,7 +32,12 @@ class FakeKube:
         if "/log" in path:
             return "last line\n"
         if "/pods" in path:
-            term = {"message": json.dumps(self.message or {"reused": False, "copied": 2}), "reason": "Completed"}
+            term = {
+                "message": json.dumps(self.message or {"reused": False, "copied": 2}),
+                "reason": "Completed",
+                "startedAt": "2026-12-09T10:00:00Z",
+                "finishedAt": "2026-12-09T10:02:30Z",
+            }
             return {
                 "items": [
                     {"metadata": {"name": "p"}, "status": {"containerStatuses": [{"state": {"terminated": term}}]}}
@@ -101,7 +106,13 @@ async def test_a_task_runs_and_its_result_is_what_the_worker_said_with_the_log()
     kube = FakeKube()
     out = await sent(kube)
     assert out[0] == {"type": "status", "task": UID, "state": "running"}
-    assert out[-1]["state"] == "done" and out[-1]["result"] == {"reused": False, "copied": 2, "log": "last line\n"}
+    assert out[-1]["state"] == "done" and out[-1]["result"] == {
+        "reused": False,
+        "copied": 2,
+        "log": "last line\n",
+        "startTime": "2026-12-09T10:00:00Z",
+        "finishTime": "2026-12-09T10:02:30Z",
+    }
     assert [m for m, _ in kube.calls].count("POST") == 1
 
 
